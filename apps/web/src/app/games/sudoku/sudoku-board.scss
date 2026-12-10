@@ -59,6 +59,38 @@
   grid-column: 2;
   grid-row: 2;
 }
+.frame.outside {
+  display: grid;
+  grid-template-columns: 1.5rem minmax(0, 1fr) 1.5rem;
+  grid-template-rows: 1.4rem auto 1.4rem;
+}
+.frame.outside .grid {
+  grid-area: 2 / 2;
+}
+.frame.outside.distance {
+  grid-template-columns: 2.35rem minmax(0, 1fr) 2.35rem;
+}
+.distance .clues {
+  font-size: clamp(0.51rem, 2.3vw, 0.72rem);
+}
+.clues.bottom {
+  grid-area: 3 / 2;
+  grid-template-columns: repeat(9, 1fr);
+}
+.clues.right {
+  grid-area: 2 / 3;
+  grid-template-rows: repeat(9, 1fr);
+}
+.sign-bg {
+  fill: var(--surface);
+}
+.sign {
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 0.06;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
 .art {
   position: absolute;
   inset: 0;
@@ -181,6 +213,39 @@
 }
 :host .diag {
   background: color-mix(in srgb, var(--accent) var(--region-mix), var(--surface));
+}
+:host .cell.marked-area:not(.bad):not(.selected):not(.same) {
+  background: color-mix(in srgb, hsl(var(--region-hue) 67% 52%) 25%, var(--surface));
+}
+:host .cell.marked-area.peer:not(.bad):not(.selected):not(.same) {
+  background: color-mix(in srgb, hsl(var(--region-hue) 67% 52%) 42%, var(--surface));
+}
+.cell-tag {
+  position: absolute;
+  inset: 0.1em auto auto 0.2em;
+  color: var(--ink);
+  font: 700 clamp(0.57rem, 2.6cqw, 0.8rem) var(--font-body);
+  z-index: 1;
+}
+.cell-tag.claim {
+  inset-inline: auto 0.23em;
+  color: var(--accent);
+}
+.booklet-line {
+  fill: none;
+  stroke: color-mix(in srgb, var(--accent) 50%, transparent);
+  stroke-width: 0.15;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.booklet-line.dashed {
+  stroke-width: 0.09;
+  stroke-dasharray: 0.17 0.11;
+}
+.divisor {
+  font-size: 0.29px;
+  font-weight: 800;
+  fill: var(--ink);
 }
 :host .peer {
   background: var(--surface-2);

@@ -11,7 +11,9 @@
 //   sandwich     { givens, rule, rows, cols }  rows/cols: nine sums; the digits between the 1 and the 9 of that line add up to it
 // Every row and column holds 1 to 9 once, and so does every box (every region, for jigsaw).
 
-export const KIND_RULES = ['even-odd', 'consecutive', 'thermo', 'killer', 'jigsaw', 'arrow', 'sandwich', 'renban', 'kropki', 'little'];
+import { addBookletChecks, BOOKLET_RULES, diagonals, edgeLine, hasRegions, mainDiagonals } from '../../../apps/web/src/app/games/sudoku/booklet-rules.mjs';
+
+export const KIND_RULES = ['even-odd', 'consecutive', 'thermo', 'killer', 'jigsaw', 'arrow', 'sandwich', 'renban', 'kropki', 'little', 'outside', 'inequality', 'kropki-pairs', 'odd-even', ...BOOKLET_RULES];
 export const isKindRule = (rule) => KIND_RULES.includes(rule);
 
 const N = 9;
@@ -40,6 +42,10 @@ const bits = (x) => {
 const rowOf = (i) => Math.floor(i / N);
 const colOf = (i) => i % N;
 const boxIndex = (i) => Math.floor(rowOf(i) / 3) * 3 + Math.floor(colOf(i) / 3);
+const outsideCells = (side, line) => [0, 1, 2].map((offset) =>
+  side === 0 ? offset * 9 + line : side === 1 ? line * 9 + 8 - offset : side === 2 ? (8 - offset) * 9 + line : line * 9 + offset,
+);
+const matchesDot = (a, b, t) => t === 1 ? Math.abs(a - b) === 1 : a === 2 * b || b === 2 * a;
 const orth = (i) => {
   const r = rowOf(i);
   const c = colOf(i);
@@ -88,14 +94,14 @@ function comboDigits(size, sum) {
 /** Everything the solver needs to know about a puzzle: which cells see each other, the starting options of each cell, and a check. */
 export function modelOf(puzzle) {
   const { rule } = puzzle;
-  const region = Array.from({ length: 81 }, (_, i) => (rule === 'jigsaw' ? Number(puzzle.regions[i]) : boxIndex(i)));
+  const region = Array.from({ length: 81 }, (_, i) => (hasRegions(rule) ? Number(puzzle.regions[i]) : boxIndex(i)));
   const peerSets = Array.from({ length: 81 }, () => new Set());
   for (let i = 0; i < 81; i++)
     for (let j = 0; j < 81; j++) if (i !== j && (rowOf(i) === rowOf(j) || colOf(i) === colOf(j) || region[i] === region[j])) peerSets[i].add(j);
   const dom = new Array(81).fill(ALL);
   const checks = Array.from({ length: 81 }, () => []);
 
-  if (rule === 'even-odd') {
+  if (rule === 'even-odd' || rule === 'odd-even') {
     for (let i = 0; i < 81; i++) {
       if (puzzle.parity[i] === 'e') dom[i] = 0x154; // 2 4 6 8
       else if (puzzle.parity[i] === 'o') dom[i] = 0x2aa; // 1 3 5 7 9
@@ -120,6 +126,26 @@ export function modelOf(puzzle) {
           return open === 0 ? s === sum : s + open <= sum && s + 9 * open >= sum;
         });
       }
+    }
+  } else if (rule === 'outside') {
+    puzzle.outside.forEach((edge, side) => edge.forEach((digits, index) => {
+      const line = outsideCells(side, index);
+      for (const i of line) checks[i].push((cells) =>
+        [...digits].filter((d) => !line.some((j) => cells[j] === Number(d))).length <= line.filter((j) => !cells[j]).length,
+      );
+    }));
+  } else if (rule === 'inequality') {
+    for (const [small, large] of puzzle.inequalities) {
+      dom[small] &= range(1, 8);
+      dom[large] &= range(2, 9);
+      checks[small].push((cells) => !cells[large] || cells[small] < cells[large]);
+      checks[large].push((cells) => !cells[small] || cells[small] < cells[large]);
+    }
+  } else if (rule === 'kropki-pairs') {
+    for (const [a, b, t] of puzzle.dots) {
+      const valid = (cells) => !cells[a] || !cells[b] || matchesDot(cells[a], cells[b], t);
+      checks[a].push(valid);
+      checks[b].push(valid);
     }
   } else if (rule === 'kropki') {
     const dot = new Map(puzzle.dots.map(([a, b, t]) => [`${Math.min(a, b)}:${Math.max(a, b)}`, t]));
@@ -223,6 +249,7 @@ export function modelOf(puzzle) {
       }
     }
   }
+  addBookletChecks(puzzle, dom, peerSets, checks);
   const peers = peerSets.map((s) => [...s]);
   const check = (cells, i) => {
     for (const f of checks[i]) if (!f(cells)) return false;
@@ -324,7 +351,22 @@ function makeRegions(rng) {
 function randomGrid(rng, base) {
   for (let attempt = 0; attempt < 40; attempt++) {
     const givens = new Array(81).fill(0);
-    rng.shuffle([1, 2, 3, 4, 5, 6, 7, 8, 9]).forEach((v, i) => (givens[i] = v));
+    const digits = rng.shuffle([1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    if (base.rule === 'anti-diagonal') {
+      // Each diagonal passes through three cells of its middle box, where the two triples share only the center.
+      for (const [side, line] of mainDiagonals.entries()) {
+        const pair = digits.slice(1 + 2 * side, 3 + 2 * side);
+        const outer = [digits[0], ...pair];
+        const middle = rng.shuffle(pair);
+        const values = [...rng.shuffle(outer), middle[0], digits[0], middle[1], ...rng.shuffle(outer)];
+        line.forEach((i, p) => { givens[i] = values[p]; });
+      }
+    } else if (base.rule === 'fractal') {
+      const byType = [1, 4, 7].map((start) => rng.shuffle([start, start + 1, start + 2]));
+      for (let c = 0; c < 9; c += 3) rng.shuffle(byType.map((type) => type.pop())).forEach((v, p) => { givens[c + p] = v; });
+    } else {
+      digits.forEach((v, i) => (givens[i] = v));
+    }
     const out = solveKind({ ...base, givens: givens.join('') }, 1, rng.shuffle([1, 2, 3, 4, 5, 6, 7, 8, 9]), 200000);
     if (out.count === 1 && out.solution) return out.solution.split('').map(Number);
   }
@@ -432,6 +474,122 @@ function sandwichFrom(sol) {
   return { rows, cols };
 }
 
+function bookEdges(rng, sol, rule) {
+  const target = rule === 'next-to-9' ? 9 : 1 + rng.int(9);
+  const next = rule === 'next-to-x' || rule === 'next-to-9';
+  const edges = Array.from({ length: 4 }, () => Array.from({ length: 9 }, () => []));
+  const candidates = [];
+  for (const side of next ? [0, 3] : [0, 1, 2, 3]) for (let index = 0; index < 9; index++) {
+    const values = edgeLine(side, index).map((i) => sol[i]);
+    if (next) {
+      const at = values.indexOf(target);
+      if (at > 0 && at < 8) candidates.push([side, index, [values[at - 1], values[at + 1]].sort((a, b) => a - b)]);
+    } else if (rule === 'distances' || rule === 'unordered-distances') {
+      const [a, b] = rng.shuffle([...Array(9).keys()]).slice(0, 2).sort((x, y) => x - y);
+      const pair = [values[a], values[b]];
+      if (rule === 'unordered-distances') pair.sort((x, y) => x - y);
+      candidates.push([side, index, [...pair, b - a]]);
+    } else {
+      const low = Math.min(...values.slice(0, 3));
+      const high = Math.max(...values.slice(0, 3));
+      candidates.push([side, index, [rule === 'minimax' ? low + high : high - low]]);
+    }
+  }
+  for (const [side, index, clue] of rng.shuffle(candidates).slice(0, next ? 12 : 18)) edges[side][index] = clue;
+  return edges;
+}
+
+function cloneAreas(rng, sol, opposite) {
+  const pairs = [];
+  const placements = [];
+  for (const offsets of [[0, 1, 9], [0, 1, 10], [0, 1], [0, 9]]) {
+    const startCells = [...Array(81).keys()].filter((i) => offsets.every((o) => rowOf(i) + rowOf(o) < 9 && colOf(i) + colOf(o) < 9));
+    for (let a = 0; a < startCells.length; a++) for (let b = a + 1; b < startCells.length; b++) {
+      const first = offsets.map((o) => startCells[a] + o);
+      const second = offsets.map((o) => startCells[b] + o);
+      if (first.some((i) => second.includes(i))) continue;
+      if (first.every((i, p) => opposite ? sol[i] + sol[second[p]] === 10 : sol[i] === sol[second[p]])) placements.push([first, second]);
+    }
+  }
+  const used = new Set();
+  for (const [a, b] of rng.shuffle(placements)) {
+    if ([...a, ...b].some((i) => used.has(i))) continue;
+    for (const i of [...a, ...b]) used.add(i);
+    pairs.push([a, b]);
+    if (pairs.length === 4) break;
+  }
+  return pairs;
+}
+
+function stripeLines(rng, sol, decreasingOrIncreasing = false) {
+  const found = [];
+  for (let i = 0; i < 81; i++) {
+    const extend = (line, direction) => {
+      if (line.length >= 4) found.push(line);
+      if (line.length === 6) return;
+      const last = line.at(-1);
+      for (const next of orth(last)) {
+        const delta = Math.sign(sol[next] - sol[last]);
+        if (line.some((p) => sol[p] === sol[next])) continue;
+        if (direction && (decreasingOrIncreasing ? delta !== direction : delta === direction)) continue;
+        extend([...line, next], delta);
+      }
+    };
+    extend([i], 0);
+  }
+  const used = new Set();
+  return rng.shuffle(found).filter((line) => {
+    if (line.some((i) => used.has(i))) return false;
+    for (const i of line) used.add(i);
+    return true;
+  }).slice(0, 7);
+}
+
+function markedAreas(rng, sol, cages) {
+  const used = new Set();
+  const groups = [];
+  for (const first of rng.shuffle([...Array(81).keys()])) {
+    if (used.has(first)) continue;
+    const group = [first];
+    let sum = sol[first];
+    while (group.length < 9) {
+      const options = Array.from(new Set(group.flatMap(orth)))
+        .filter((i) => !used.has(i) && group.every((j) => sol[j] !== sol[i]));
+      if (!options.length || (cages && sum % 10 === 5 && group.length > 1)) break;
+      const added = options[rng.int(options.length)];
+      group.push(added);
+      sum += sol[added];
+    }
+    if (cages ? group.length >= 2 && sum % 10 === 5 : group.length === 9) {
+      groups.push(group);
+      for (const i of group) used.add(i);
+    }
+    if (groups.length >= (cages ? 10 : 3)) break;
+  }
+  return groups;
+}
+
+function queenGrid(rng, disguised) {
+  const queens = [];
+  const place = (r) => {
+    if (r === 9) return true;
+    for (const c of rng.shuffle([...Array(9).keys()])) {
+      const i = r * 9 + c;
+      if (queens.some((j) => boxIndex(i) === boxIndex(j) || colOf(j) === c || r - rowOf(j) === Math.abs(c - colOf(j)))) continue;
+      queens.push(i);
+      if (place(r + 1)) return true;
+      queens.pop();
+    }
+    return false;
+  };
+  if (!place(0)) return null;
+  const given = new Array(81).fill(0);
+  const target = disguised ? 1 + rng.int(9) : 9;
+  for (const i of queens) given[i] = target;
+  const solved = solveKind({ givens: given.join(''), rule: disguised ? 'disguised-queen' : 'queen' }, 1, rng.shuffle([1, 2, 3, 4, 5, 6, 7, 8, 9]), 25000);
+  return solved.solution ? [...solved.solution].map(Number) : null;
+}
+
 /** How many numbers to leave in the grid for each kind, easiest (h = 0) to hardest (h = 1). */
 const CLUES = {
   'even-odd': [30, 16],
@@ -444,6 +602,11 @@ const CLUES = {
   renban: [24, 10],
   kropki: [18, 4],
   little: [24, 8],
+  outside: [32, 18],
+  inequality: [32, 18],
+  'kropki-pairs': [32, 18],
+  'odd-even': [30, 16],
+  ...Object.fromEntries(BOOKLET_RULES.map((rule) => [rule, [34, 23]])),
 };
 
 /** A puzzle of a kind: build the extras from a finished grid, then take numbers away while the solution stays unique. */
@@ -451,12 +614,21 @@ export function generateKind(rng, rule, h) {
   for (let attempt = 0; attempt < 12; attempt++) {
     const base = { rule };
     if (rule === 'jigsaw') base.regions = makeRegions(rng);
+    if (rule === 'toroidal') {
+      const regions = makeRegions(rng);
+      const shiftRow = 1 + rng.int(2);
+      const shiftCol = 1 + rng.int(2);
+      base.regions = [...regions].map((_, i) => regions[((rowOf(i) + shiftRow) % 9) * 9 + (colOf(i) + shiftCol) % 9]).join('');
+    }
     // The finished grid only has to obey the plain rules (and the regions, for jigsaw): the extras are read off it afterwards.
-    const sol = randomGrid(rng, rule === 'jigsaw' ? base : { rule: 'classic' });
+    const sol = rule === 'queen' || rule === 'disguised-queen'
+      ? queenGrid(rng, rule === 'disguised-queen')
+      : randomGrid(rng, hasRegions(rule) || rule === 'anti-diagonal' || rule === 'fractal' ? base : { rule: 'classic' });
     if (!sol) continue;
     let extras;
     switch (rule) {
-      case 'even-odd': {
+      case 'even-odd':
+      case 'odd-even': {
         const chars = new Array(81).fill('.');
         const count = Math.round(34 + 10 * h);
         for (const i of rng.shuffle([...Array(81).keys()]).slice(0, count)) chars[i] = sol[i] % 2 === 0 ? 'e' : 'o';
@@ -487,15 +659,36 @@ export function generateKind(rng, rule, h) {
         extras = { littles: rng.shuffle(rays).slice(0, 14 + rng.int(4)) };
         break;
       }
+      case 'outside': {
+        const outside = Array.from({ length: 4 }, (_, side) =>
+          Array.from({ length: 9 }, (_, line) =>
+            rng.shuffle(outsideCells(side, line).map((i) => sol[i])).slice(0, rng.int(3)).sort().join(''),
+          ),
+        );
+        extras = { outside };
+        break;
+      }
+      case 'inequality': {
+        const edges = [];
+        for (let i = 0; i < 81; i++) {
+          for (const j of orth(i).filter((j) => j > i)) edges.push(sol[i] < sol[j] ? [i, j] : [j, i]);
+        }
+        extras = { inequalities: rng.shuffle(edges).slice(0, 36) };
+        break;
+      }
+      case 'kropki-pairs':
       case 'kropki': {
         const dots = [];
         for (let i = 0; i < 81; i++) {
           for (const j of [colOf(i) < N - 1 ? i + 1 : -1, rowOf(i) < N - 1 ? i + N : -1]) {
             const t = j >= 0 ? dotOf(sol[i], sol[j]) : 0;
-            if (t) dots.push([i, j, t]);
+            if (t) {
+              const whiteOrBlack = rule === 'kropki-pairs' && t === 2 && sol[i] + sol[j] === 3;
+              dots.push([i, j, whiteOrBlack ? 1 + rng.int(2) : t]);
+            }
           }
         }
-        extras = { dots };
+        extras = { dots: rule === 'kropki-pairs' ? rng.shuffle(dots).slice(0, Math.floor(dots.length * 0.65)) : dots };
         break;
       }
       case 'thermo':
@@ -516,6 +709,83 @@ export function generateKind(rng, rule, h) {
       case 'sandwich':
         extras = sandwichFrom(sol);
         break;
+      case 'toroidal':
+        extras = { regions: base.regions };
+        break;
+      case 'queen':
+      case 'disguised-queen':
+      case 'anti-diagonal':
+      case 'fractal':
+        extras = {};
+        break;
+      case 'friends':
+      case 'enemies': {
+        const digit = 1 + rng.int(9);
+        const cells = [...Array(81).keys()];
+        extras = { marked: rule === 'friends'
+          ? rng.shuffle(cells.filter((i) => sol[i] === digit)).slice(0, 7)
+          : rng.shuffle([1, 2, 3, 4, 5, 6, 7, 8, 9]).map((d) => rng.shuffle(cells.filter((i) => sol[i] === d))[0]) };
+        break;
+      }
+      case 'clone':
+      case 'anti-clone':
+        extras = { clones: cloneAreas(rng, sol, rule === 'anti-clone') };
+        if (extras.clones.length < 2) continue;
+        break;
+      case 'alternating-stripes':
+        extras = { lines: stripeLines(rng, sol) };
+        break;
+      case 'creasing':
+        extras = { lines: stripeLines(rng, sol, true) };
+        if (!extras.lines.length) continue;
+        break;
+      case 'extra-region':
+        extras = { extraRegions: markedAreas(rng, sol, false) };
+        if (!extras.extraRegions.length) continue;
+        break;
+      case 'number-5-still-alive':
+        extras = { hiddenCages: markedAreas(rng, sol, true) };
+        if (extras.hiddenCages.length < 3) continue;
+        break;
+      case 'transparent-kropki':
+      case 'divisor-sum-pairs': {
+        const links = [];
+        for (let i = 0; i < 81; i++) for (const j of orth(i).filter((c) => c > i)) {
+          if (rule === 'transparent-kropki') {
+            if (dotOf(sol[i], sol[j])) links.push([i, j, 1]);
+          } else {
+            const options = [3, 4, 5, 6, 7, 8, 9].filter((d) => (sol[i] + sol[j]) % d === 0);
+            if (options.length) links.push([i, j, options[rng.int(options.length)]]);
+          }
+        }
+        const selected = rng.shuffle(links).slice(0, rule === 'transparent-kropki' ? 24 : 28);
+        extras = rule === 'transparent-kropki' ? { dots: selected } : { divisors: selected };
+        break;
+      }
+      case 'pinocchio': {
+        const picked = rng.shuffle([...Array(81).keys()]).slice(0, 12);
+        extras = { claimed: picked.map((i, p) => [i, p === 0 ? (sol[i] + rng.int(8)) % 9 + 1 : sol[i]]) };
+        break;
+      }
+      case 'multi-diagonal':
+        extras = { lines: rng.shuffle(diagonals.filter((line) => line.length >= 3 && new Set(line.map((i) => sol[i])).size === line.length)).slice(0, 9) };
+        break;
+      case 'anti-outside': {
+        const outside = Array.from({ length: 4 }, (_, side) => Array.from({ length: 9 }, (_, index) =>
+          rng.shuffle(edgeLine(side, index).slice(3).map((i) => sol[i])).slice(0, rng.int(4)).sort().join(''),
+        ));
+        extras = { outside };
+        break;
+      }
+      case 'maximin':
+      case 'minimax':
+      case 'distances':
+      case 'unordered-distances':
+      case 'next-to-9':
+      case 'next-to-x':
+        extras = { edgeClues: bookEdges(rng, sol, rule) };
+        if (!verifyKind({ rule, ...extras, givens: sol.join('') }, sol.join(''))) continue;
+        break;
       default:
         throw new Error(`Unknown kind ${rule}`);
     }
@@ -524,9 +794,15 @@ export function generateKind(rng, rule, h) {
     const cells = [...sol];
     let remaining = 81;
     const probe = (g) => solveKind({ givens: g.join(''), rule, ...extras }, 2, [1, 2, 3, 4, 5, 6, 7, 8, 9], 60000);
+    if (rule === 'pinocchio') {
+      for (const [i] of extras.claimed) cells[i] = 0;
+      if (probe(cells).count !== 1) continue;
+      remaining -= extras.claimed.length;
+    }
     // The extras alone may not pin the grid down: check the full grid first, then remove numbers one at a time.
     for (const i of rng.shuffle([...Array(81).keys()])) {
       if (remaining <= target) break;
+      if (!cells[i]) continue;
       const saved = cells[i];
       cells[i] = 0;
       if (probe(cells).count === 1) remaining--;
@@ -545,7 +821,7 @@ export function verifyKind(puzzle, solution) {
   const cells = [...solution].map(Number);
   const unique = (list) => new Set(list.map((i) => cells[i])).size === list.length;
   const regionCells = Array.from({ length: 9 }, () => []);
-  for (let i = 0; i < 81; i++) regionCells[puzzle.rule === 'jigsaw' ? Number(puzzle.regions[i]) : boxIndex(i)].push(i);
+  for (let i = 0; i < 81; i++) regionCells[hasRegions(puzzle.rule) ? Number(puzzle.regions[i]) : boxIndex(i)].push(i);
   for (let k = 0; k < 9; k++) {
     if (!unique(Array.from({ length: 9 }, (_, j) => k * 9 + j))) return false;
     if (!unique(Array.from({ length: 9 }, (_, j) => j * 9 + k))) return false;
@@ -553,6 +829,7 @@ export function verifyKind(puzzle, solution) {
   }
   switch (puzzle.rule) {
     case 'even-odd':
+    case 'odd-even':
       return cells.every((v, i) => puzzle.parity[i] === '.' || (puzzle.parity[i] === 'e') === (v % 2 === 0));
     case 'consecutive': {
       const bar = new Set(puzzle.bars.map(([a, b]) => `${Math.min(a, b)}:${Math.max(a, b)}`));
@@ -561,6 +838,14 @@ export function verifyKind(puzzle, solution) {
     }
     case 'little':
       return puzzle.littles.every(([sum, start, dr, dc]) => rayCells(start, dr, dc).reduce((s, c) => s + cells[c], 0) === sum);
+    case 'outside':
+      return puzzle.outside.every((edge, side) => edge.every((digits, index) =>
+        [...digits].every((d) => outsideCells(side, index).some((i) => cells[i] === Number(d))),
+      ));
+    case 'inequality':
+      return puzzle.inequalities.every(([small, large]) => cells[small] < cells[large]);
+    case 'kropki-pairs':
+      return puzzle.dots.every(([a, b, t]) => matchesDot(cells[a], cells[b], t));
     case 'kropki': {
       const dot = new Map(puzzle.dots.map(([a, b, t]) => [`${Math.min(a, b)}:${Math.max(a, b)}`, t]));
       for (let i = 0; i < 81; i++) for (const j of [colOf(i) < 8 ? i + 1 : -1, rowOf(i) < 8 ? i + 9 : -1]) if (j >= 0 && dotOf(cells[i], cells[j]) !== (dot.get(`${i}:${j}`) ?? 0)) return false;
@@ -589,7 +874,11 @@ export function verifyKind(puzzle, solution) {
       }
       return true;
     }
-    default:
-      return false;
+    default: {
+      if (!BOOKLET_RULES.includes(puzzle.rule)) return false;
+      const model = modelOf(puzzle);
+      return cells.every((digit, i) => (model.dom[i] & (1 << digit)) && model.check(cells, i)
+        && model.peers[i].every((peer) => cells[peer] !== digit));
+    }
   }
 }

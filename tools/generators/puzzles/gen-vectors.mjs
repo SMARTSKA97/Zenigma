@@ -6,6 +6,7 @@ import { generateQueens, solveQueens } from './queens.mjs';
 import { generateTango, solveTango } from './tango.mjs';
 import { generateZip, solveZip } from './zip.mjs';
 import { KIND_RULES, generateKind, verifyKind } from './sudoku-kinds.mjs';
+import { BOOKLET_RULES } from '../../../apps/web/src/app/games/sudoku/booklet-rules.mjs';
 import { generateSudoku, solveSudoku } from './sudoku.mjs';
 import { generatePatches, solvePatches } from './patches.mjs';
 
@@ -117,6 +118,11 @@ const write = (name, cases) => writeFileSync(new URL(`${name}.json`, out), JSON.
       const puzzle = generateKind(rngFrom(`vector-sudoku-${rule}`), rule, 0.6);
       const solution = solveSudoku(puzzle).solution;
       cases.push({ name: `9x9 ${rule} valid`, puzzle, solution, valid: verifyKind(puzzle, solution) });
+      if (BOOKLET_RULES.includes(rule)) {
+        const open = { ...puzzle, givens: '0'.repeat(81) };
+        cases.push({ name: `9x9 ${rule} unrelated grid`, puzzle: open, solution: plainGrid, valid: verifyKind(open, plainGrid) });
+        continue;
+      }
       const changed = [...solution];
       changed[0] = String((Number(changed[0]) % 9) + 1);
       cases.push({ name: `9x9 ${rule} changed digit`, puzzle, solution: changed.join(''), valid: false });
@@ -127,15 +133,23 @@ const write = (name, cases) => writeFileSync(new URL(`${name}.json`, out), JSON.
       if (rule === 'thermo') tampered.thermos = puzzle.thermos.map((t) => [...t].reverse());
       else if (rule === 'little') tampered.littles = puzzle.littles.map(([s, ...r]) => [s + 1, ...r]);
       else if (rule === 'kropki') tampered.dots = puzzle.dots.slice(1);
+      else if (rule === 'kropki-pairs') tampered.dots = [[0, 1, 1], [0, 1, 2], ...puzzle.dots.filter(([a, b]) => a !== 0 || b !== 1)];
+      else if (rule === 'outside') tampered.outside = [['123456789', ...puzzle.outside[0].slice(1)], ...puzzle.outside.slice(1)];
+      else if (rule === 'inequality') tampered.inequalities = puzzle.inequalities.map(([a, b]) => [b, a]);
       else if (rule === 'renban') tampered.lines = puzzle.lines.map((l) => l.slice(0, -1).concat((l[l.length - 1] + 40) % 81));
       else if (rule === 'killer') tampered.cages = puzzle.cages.map(([s, ...c]) => [s + 1, ...c]);
       else if (rule === 'arrow') tampered.arrows = puzzle.arrows.map(([c, ...p]) => [c, ...p.reverse().slice(1), c]);
       else if (rule === 'sandwich') tampered.rows = puzzle.rows.map((x) => x + 1);
-      else if (rule === 'even-odd') tampered.parity = puzzle.parity.replace(/e/g, 'x').replace(/o/g, 'e').replace(/x/g, 'o');
+      else if (rule === 'even-odd' || rule === 'odd-even') tampered.parity = puzzle.parity.replace(/e/g, 'x').replace(/o/g, 'e').replace(/x/g, 'o');
       else if (rule === 'consecutive') tampered.bars = puzzle.bars.slice(1);
       else if (rule === 'jigsaw') tampered.regions = '012345678'.repeat(9);
       cases.push({ name: `9x9 ${rule} tampered extras`, puzzle: tampered, solution, valid: verifyKind(tampered, solution) });
     }
+  }
+  const grid = '123456789456789123789123456234567891567891234891234567345678912678912345912345678';
+  for (const [color, type] of [['white', 1], ['black', 2]]) {
+    const puzzle = { givens: '0'.repeat(81), rule: 'kropki-pairs', dots: [[0, 1, type]] };
+    cases.push({ name: `9x9 Kropki Pairs allows a ${color} dot on 1 and 2`, puzzle, solution: grid, valid: true });
   }
   write('sudoku', cases);
 }

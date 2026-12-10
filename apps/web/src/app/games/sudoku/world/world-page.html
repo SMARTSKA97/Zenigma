@@ -1,0 +1,83 @@
+<main class="world">
+  <header class="hero">
+    <a class="back" routerLink="/games/sudoku">‹ Sudoku</a>
+    <app-glyph game="sudoku" />
+    <h1>Sudoku World</h1>
+    <p>Explore variants from the 2026 World Sudoku Championship and race the clock on original puzzles.</p>
+  </header>
+
+  <section aria-labelledby="challenges">
+    <h2 id="challenges">Challenges</h2>
+    <p class="muted">Puzzles change at midnight India Standard Time.</p>
+    <div class="challenge-grid">
+      @for (challenge of periods; track challenge.id) {
+        <a class="card challenge" [routerLink]="[challenge.id]">
+          <strong>{{ challenge.label }}</strong>
+          <span class="muted">{{ challenge.schedule }}</span>
+          @if (states()[challenge.id]?.variant; as variant) {
+            <span>{{ variantName(variant)?.name }}</span>
+          }
+          @if (states()[challenge.id]?.attempt; as attempt) {
+            <span class="action">
+              @if (attempt.status === 'solved' && attempt.elapsedMs !== null) {
+                Solved in {{ formatTime(attempt.elapsedMs) }} ›
+              } @else {
+                Resume ›
+              }
+            </span>
+          } @else {
+            <span class="action">{{ auth.signedIn() ? 'Open challenge' : 'Sign in to play' }} ›</span>
+          }
+        </a>
+      }
+    </div>
+  </section>
+
+  <section id="world-rankings" aria-labelledby="rankings">
+    <h2 id="rankings">World rankings</h2>
+    <p class="muted">Each challenge solved adds one level. More levels rank first, with faster total solve time breaking ties.</p>
+    <div class="filters" role="group" aria-label="Ranking period">
+      @for (filter of rankings; track filter.id) {
+        <button type="button" class="secondary" [attr.aria-pressed]="period() === filter.id" (click)="period.set(filter.id)">{{ filter.label }}</button>
+      }
+    </div>
+    @if (board(); as result) {
+      @if (result.entries.length) {
+        <div class="card results">
+          <table>
+            <thead><tr><th scope="col">Rank</th><th scope="col">Player</th><th scope="col">Level</th><th scope="col">Time</th></tr></thead>
+            <tbody>
+              @for (entry of result.entries; track $index) {
+                <tr [class.me]="entry.isMe"><td>{{ entry.rank }}</td><th scope="row">{{ entry.name }}{{ entry.isMe ? ' (you)' : '' }}</th><td>{{ entry.value }}</td><td>{{ formatTime(entry.secondary) }}</td></tr>
+              }
+              @if (showPersonalRank() && result.me; as me) {
+                <tr class="me"><td>{{ me.rank }}</td><th scope="row">{{ me.name }} (you)</th><td>{{ me.value }}</td><td>{{ formatTime(me.secondary) }}</td></tr>
+              }
+            </tbody>
+          </table>
+        </div>
+      } @else {
+        <p role="status" class="muted">No solves for this ranking yet.</p>
+      }
+    } @else if (failed()) {
+      <p role="status">Rankings could not load. <button type="button" class="secondary" (click)="loadRanks(period())">Try again</button></p>
+    } @else {
+      <p role="status" class="muted">Loading rankings…</p>
+    }
+  </section>
+
+  <section aria-labelledby="variants">
+    <h2 id="variants">Practice variants</h2>
+    @for (group of groups; track group.name) {
+      <h3 class="variant-group">{{ group.name }}</h3>
+      <div class="variant-grid">
+        @for (variant of group.variants; track variant.id) {
+          <a class="card variant" [routerLink]="variantLink(variant.id, variant.tiered)">
+            <strong>{{ variant.name }} <span aria-hidden="true">›</span></strong>
+            <span class="muted">{{ variant.blurb }}</span>
+          </a>
+        }
+      </div>
+    }
+  </section>
+</main>

@@ -10,21 +10,22 @@ using Zenigma.Api.Sync;
 
 namespace Zenigma.Api.Games.Puzzles;
 
-public record PuzzleStartRequest(Guid? DeviceId, string? Platform);
-public record PuzzleSubmitRequest(Guid? DeviceId, JsonElement Solution, int? Hints = null);
+public record PuzzleStartRequest(Guid? DeviceId, string? Platform, string? Date = null);
+public record PuzzleSubmitRequest(Guid? DeviceId, JsonElement Solution, int? Hints = null, string? Date = null);
 
 public record PuzzleAttemptDto(
     string Status,
     DateTimeOffset StartedAt,
     DateTimeOffset? FinishedAt,
-    int? ElapsedMs,
+    long? ElapsedMs,
     int? Rank,
     bool ActiveOnThisDevice,
     JsonElement? Puzzle,
     int? Finishers = null,
     int Hints = 0);
 
-public record PuzzleDailyStateDto(string Date, DateTimeOffset NextRolloverUtc, PuzzleAttemptDto? Attempt);
+public record PuzzleDailyStateDto(string Date, DateTimeOffset NextRolloverUtc, PuzzleAttemptDto? Attempt,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? Variant = null);
 
 /// <summary>
 /// The daily Queens, Tango, Sudoku, Zip and Patches. The puzzle is revealed only when the player starts, which also starts the
@@ -44,9 +45,9 @@ public static class PuzzleDailyEndpoints
 
         group.MapGet("", async (string game, Guid? deviceId, ClaimsPrincipal principal, AppDbContext db, TimeProvider clock, CancellationToken ct) =>
         {
-            if (!PuzzleRules.IsPuzzleGame(game)) return Results.NotFound();
+            if (!IsTimedGame(game)) return Results.NotFound();
             var now = clock.GetUtcNow();
-            var date = IstClock.Today(now);
+            var date = WindowStart(game, now);
             var userId = UserIds.Get(principal);
 
             var puzzle = await FindPuzzleAsync(db, game, date, ct);
@@ -66,13 +67,14 @@ public static class PuzzleDailyEndpoints
             IConfiguration config,
             CancellationToken ct) =>
         {
-            if (!PuzzleRules.IsPuzzleGame(game)) return Results.NotFound();
+            if (!IsTimedGame(game)) return Results.NotFound();
             if (request.DeviceId is null || request.DeviceId == Guid.Empty)
                 return Results.ValidationProblem(new Dictionary<string, string[]> { ["deviceId"] = ["deviceId is required."] });
 
             var deviceId = request.DeviceId.Value;
             var now = clock.GetUtcNow();
-            var date = IstClock.Today(now);
+            var date = WindowStart(game, now);
+            if (!MatchesWindow(game, date, request.Date)) return Expired();
             var userId = UserIds.Get(principal);
             var lease = TimeSpan.FromSeconds(config.GetValue("Daily:LeaseSeconds", 120));
 
@@ -129,9 +131,10 @@ public static class PuzzleDailyEndpoints
         // Keeps the lease alive while the person is playing, so another device cannot take the attempt over mid-game.
         group.MapPost("/heartbeat", async (string game, PuzzleStartRequest request, ClaimsPrincipal principal, AppDbContext db, TimeProvider clock, CancellationToken ct) =>
         {
-            if (!PuzzleRules.IsPuzzleGame(game) || request.DeviceId is null) return Results.NotFound();
+            if (!IsTimedGame(game) || request.DeviceId is null) return Results.NotFound();
             var now = clock.GetUtcNow();
-            var date = IstClock.Today(now);
+            var date = WindowStart(game, now);
+            if (!MatchesWindow(game, date, request.Date)) return Expired();
             var userId = UserIds.Get(principal);
             var touched = await db.PuzzleAttempts
                 .Where(a => a.UserId == userId && a.Game == game && a.PuzzleDate == date && a.Status == "playing" && a.DeviceId == request.DeviceId)
@@ -148,12 +151,13 @@ public static class PuzzleDailyEndpoints
             IConfiguration config,
             CancellationToken ct) =>
         {
-            if (!PuzzleRules.IsPuzzleGame(game)) return Results.NotFound();
+            if (!IsTimedGame(game)) return Results.NotFound();
             if (request.DeviceId is null || request.DeviceId == Guid.Empty)
                 return Results.ValidationProblem(new Dictionary<string, string[]> { ["deviceId"] = ["deviceId is required."] });
 
             var now = clock.GetUtcNow();
-            var date = IstClock.Today(now);
+            var date = WindowStart(game, now);
+            if (!MatchesWindow(game, date, request.Date)) return Expired();
             var userId = UserIds.Get(principal);
 
             var puzzle = await FindPuzzleAsync(db, game, date, ct);
@@ -165,11 +169,12 @@ public static class PuzzleDailyEndpoints
             if (attempt.Status != "playing") return Refused("already-finished", await StateAsync(db, game, date, now, attempt, puzzle, request.DeviceId, ct));
             if (attempt.DeviceId != request.DeviceId) return Refused("not-active-device", await StateAsync(db, game, date, now, attempt, puzzle, request.DeviceId, ct));
 
-            if (!PuzzleRules.Verify(game, puzzle.RootElement, request.Solution))
+            var rulesGame = SudokuWorld.IsChallenge(game) ? PuzzleRules.Sudoku : game;
+            if (!PuzzleRules.Verify(rulesGame, puzzle.RootElement, request.Solution))
                 return Results.Json(new { error = "incorrect" }, statusCode: StatusCodes.Status422UnprocessableEntity);
 
             var elapsed = (int)Math.Min((now - attempt.StartedAt).TotalMilliseconds, int.MaxValue);
-            if (elapsed < config.GetValue("Puzzle:MinSolveMs", PuzzleRules.MinSolveMs(game, puzzle.RootElement)))
+            if (elapsed < config.GetValue("Puzzle:MinSolveMs", PuzzleRules.MinSolveMs(rulesGame, puzzle.RootElement)))
                 return Results.Json(new { error = "too-fast" }, statusCode: StatusCodes.Status422UnprocessableEntity);
 
             attempt.Status = "solved";
@@ -178,8 +183,11 @@ public static class PuzzleDailyEndpoints
             attempt.Hints = Math.Clamp(request.Hints ?? 0, 0, MaxHints);
             attempt.LastActiveAt = now;
             await db.SaveChangesAsync(ct);
-            await RecordResultAsync(db, attempt, now, ct);
-            await Streaks.StreakService.OnSolvedAsync(db, attempt.UserId, game, attempt.PuzzleDate, ct);
+            if (!SudokuWorld.IsChallenge(game))
+            {
+                await RecordResultAsync(db, attempt, now, ct);
+                await Streaks.StreakService.OnSolvedAsync(db, attempt.UserId, game, attempt.PuzzleDate, ct);
+            }
             await tx.CommitAsync(ct);
 
             return Results.Ok(await StateAsync(db, game, date, now, attempt, puzzle, request.DeviceId, ct));
@@ -234,12 +242,25 @@ public static class PuzzleDailyEndpoints
             var active = deviceId is not null && attempt.DeviceId == deviceId;
             int? rank = null;
             int? finishers = null;
-            if (attempt is { Status: "solved", ElapsedMs: { } ms })
+            long? elapsed = attempt.ElapsedMs;
+            if (attempt is { Status: "solved", ElapsedMs: { } ms, FinishedAt: { } finish })
             {
-                rank = 1 + await db.PuzzleAttempts.AsNoTracking()
-                    .CountAsync(a => a.Game == game && a.PuzzleDate == date && a.Status == "solved" && a.ElapsedMs < ms, ct);
-                finishers = await db.PuzzleAttempts.AsNoTracking()
-                    .CountAsync(a => a.Game == game && a.PuzzleDate == date && a.Status == "solved", ct);
+                var finishersQuery = db.PuzzleAttempts.AsNoTracking()
+                    .Where(a => a.Game == game && a.PuzzleDate == date && a.Status == "solved");
+                if (SudokuWorld.IsChallenge(game))
+                {
+                    elapsed = (long)(finish - attempt.StartedAt).TotalMilliseconds;
+                    rank = 1 + await db.Database.SqlQuery<int>($"""
+                        SELECT COUNT(*)::int AS "Value" FROM puzzle_attempts
+                        WHERE game = {game} AND puzzle_date = {date} AND status = 'solved'
+                          AND TRUNC(EXTRACT(EPOCH FROM (finished_at - started_at)) * 1000) < {elapsed.Value}
+                        """).SingleAsync(ct);
+                }
+                else
+                {
+                    rank = 1 + await finishersQuery.CountAsync(a => a.ElapsedMs < ms, ct);
+                }
+                finishers = await finishersQuery.CountAsync(ct);
             }
 
             // The puzzle itself goes only to the device that is playing it.
@@ -247,7 +268,7 @@ public static class PuzzleDailyEndpoints
                 attempt.Status,
                 attempt.StartedAt,
                 attempt.FinishedAt,
-                attempt.ElapsedMs,
+                elapsed,
                 rank,
                 active,
                 attempt.Status == "playing" && active ? puzzle.RootElement.Clone() : null,
@@ -255,8 +276,21 @@ public static class PuzzleDailyEndpoints
                 attempt.Hints);
         }
 
-        return new PuzzleDailyStateDto(date.ToString("yyyy-MM-dd"), IstClock.NextRollover(now).ToUniversalTime(), dto);
+        var end = SudokuWorld.Window(game, IstClock.Today(now)).End;
+        var variant = SudokuWorld.IsChallenge(game)
+            ? puzzle.RootElement.TryGetProperty("rule", out var rule) ? rule.GetString() ?? "classic" : "classic"
+            : null;
+        return new PuzzleDailyStateDto(date.ToString("yyyy-MM-dd"), new DateTimeOffset(end.ToDateTime(TimeOnly.MinValue), IstClock.Offset).ToUniversalTime(), dto, variant);
     }
+
+    private static bool IsTimedGame(string game) => PuzzleRules.IsPuzzleGame(game) || SudokuWorld.IsChallenge(game);
+
+    private static DateOnly WindowStart(string game, DateTimeOffset now) => SudokuWorld.Window(game, IstClock.Today(now)).Start;
+
+    private static bool MatchesWindow(string game, DateOnly date, string? expected) =>
+        !SudokuWorld.IsChallenge(game) || expected == date.ToString("yyyy-MM-dd");
+
+    private static IResult Expired() => Results.Conflict(new { error = "challenge-expired" });
 
     private static IResult NoPuzzle() =>
         Results.Problem(statusCode: StatusCodes.Status404NotFound, title: "No puzzle is scheduled for today.");

@@ -60,6 +60,7 @@ export class BackService {
     const from = (fallback: string): string => origin ?? fallback;
     if (a === 'games') {
       if (parts.length === 1) return '/practice';
+      if (b === 'sudoku' && c === 'world') return d ? '/games/sudoku/world' : '/games/sudoku';
       if (b === 'word-guess') return from('/practice');
       if (d === 'levels' || c === 'levels') return from('/practice'); // a level map
       // A level on a variant (/games/sudoku/mini) or a plain game (/games/queens): up to its map.

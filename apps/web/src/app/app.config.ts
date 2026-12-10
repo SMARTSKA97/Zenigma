@@ -30,7 +30,7 @@ export const appConfig: ApplicationConfig = {
     { provide: ErrorHandler, useClass: ReportingErrorHandler },
     // Screens are fetched in the background, one at a time, once the app is idle, so moving between them never waits on the network and
     // start-up is not crowded. There are no view transitions: they freeze the page for taps while they run, which felt like lag.
-    provideRouter(routes, withPreloading(IdlePreload), withInMemoryScrolling({ scrollPositionRestoration: 'top' })),
+    provideRouter(routes, withPreloading(IdlePreload), withInMemoryScrolling({ scrollPositionRestoration: 'top', anchorScrolling: 'enabled' })),
     provideHttpClient(withInterceptors([offlineInterceptor, authInterceptor])),
     {
       provide: LocalStore,

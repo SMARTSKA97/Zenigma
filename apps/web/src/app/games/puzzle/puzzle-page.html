@@ -1,13 +1,21 @@
 <div class="page" [attr.data-game]="game()">
   <header class="bar">
-    <a href="/" class="back" aria-label="Back" (click)="nav.up($event)">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7" /></svg>
-    </a>
+    @if (worldPeriod()) {
+      <a routerLink="/games/sudoku/world" class="back" aria-label="Back to Sudoku World">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7" /></svg>
+      </a>
+    } @else {
+      <a href="/" class="back" aria-label="Back" (click)="nav.up($event)">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7" /></svg>
+      </a>
+    }
     <div class="title">
-      <h1>{{ info()?.name }}</h1>
+      <h1>{{ worldPeriod() ? 'Sudoku World' : info()?.name }}</h1>
       <p class="muted sub">{{ subtitle() }}</p>
     </div>
-    <a class="back" [routerLink]="['/ranks']" [queryParams]="{ game: game(), kind: daily() ? 'daily' : 'practice' }" aria-label="Leaderboard">
+    <a class="back" [routerLink]="worldPeriod() ? '/games/sudoku/world' : '/ranks'"
+       [fragment]="worldPeriod() ? 'world-rankings' : undefined"
+       [queryParams]="worldPeriod() ? { period: worldPeriod() } : { game: game(), kind: daily() ? 'daily' : 'practice' }" aria-label="Leaderboard">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 20V11M12 20V4M17 20v-6" /></svg>
     </a>
   </header>
@@ -27,20 +35,30 @@
       <section class="card panel">
         <h2>Solved{{ attempt()?.rank ? ' · rank #' + attempt()!.rank : '' }}</h2>
         <p class="muted">Your time was {{ attempt()?.elapsedMs ? fmt(attempt()!.elapsedMs!) : '' }}. The next puzzle arrives in {{ untilNext() }}.</p>
-        <div class="actions">
-          <a class="button" [routerLink]="['/ranks']" [queryParams]="{ game: game(), kind: 'daily' }">See leaderboard</a>
-          <button type="button" class="secondary" (click)="share()">Share</button>
-          <a class="button secondary" [routerLink]="['/games', game()]">Practice</a>
-        </div>
-        <app-result-stats [game]="game()" />
-        <app-up-next [exclude]="game()" />
+        @if (worldPeriod()) {
+          <div class="actions">
+            <a class="button" routerLink="/games/sudoku/world" fragment="world-rankings" [queryParams]="{ period: worldPeriod() }">World rankings</a>
+          </div>
+        } @else {
+          <div class="actions">
+            <a class="button" [routerLink]="['/ranks']" [queryParams]="{ game: game(), kind: 'daily' }">See leaderboard</a>
+            <button type="button" class="secondary" (click)="share()">Share</button>
+            <a class="button secondary" [routerLink]="['/games', game()]">Practice</a>
+          </div>
+          <app-result-stats [game]="game()" />
+          <app-up-next [exclude]="game()" />
+        }
       </section>
     }
     @default {
       <section class="card panel">
         <h2>{{ panel().title }}</h2>
         <p class="muted">{{ panel().text }}</p>
-        @if (phase() === 'ready' && howTo(); as r) {
+        @if (message()) { <p role="status">{{ message() }}</p> }
+        @if (worldPeriod() && phase() === 'ready' && sudokuKind(); as kind) {
+          <div class="howto"><b>{{ kind.name }}</b><p>{{ kind.blurb }}</p></div>
+        }
+        @if (!worldPeriod() && phase() === 'ready' && howTo(); as r) {
           <div class="howto">
             <b>How it works</b>
             <p>{{ r.goal }}</p>
@@ -62,14 +80,14 @@
                 @if (busy()) {
                   <app-loader [size]="16" />
                 }
-                Start today's puzzle
+                {{ worldPeriod() ? 'Start challenge' : "Start today's puzzle" }}
               </button>
             }
             @default {
               <button type="button" (click)="loadDaily()">Try again</button>
             }
           }
-          <a class="button secondary" [routerLink]="['/games', game()]">Play practice</a>
+          <a class="button secondary" [routerLink]="worldPeriod() ? '/games/sudoku/world' : ['/games', game()]">{{ worldPeriod() ? 'Back to Sudoku World' : 'Play practice' }}</a>
         </div>
       </section>
     }
@@ -99,10 +117,16 @@
         @if (challengeNow(); as c) {
           <span class="pill vs">Beat {{ fmt(c.ms) }}</span>
         }
-        <span class="pill">{{ daily() ? 'Daily' + (difficulty() ? ' · ' + difficulty()!.label : '') : 'Level ' + level() }}</span>
+        <span class="pill">{{ worldPeriod() ? sudokuKind()?.name : daily() ? 'Daily' + (difficulty() ? ' · ' + difficulty()!.label : '') : 'Level ' + level() }}</span>
       </div>
 
       <div class="stage">
+        @if (sudokuKind(); as kind) {
+          @if (kind.id !== 'classic') { <p class="muted center">{{ kind.blurb }}</p> }
+        }
+        @if (canSubmitWorld()) {
+          <button type="button" class="secondary" (click)="checkSolved()">Submit completed grid</button>
+        }
         @if (paused()) {
           <button type="button" class="pause-cover" (click)="togglePause()">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5l11 7-11 7z" /></svg>
@@ -232,6 +256,9 @@
     } @else {
       <p>{{ help() }}</p>
     }
+    @if (sudokuKind(); as kind) {
+      @if (kind.id !== 'classic') { <p><b>{{ kind.name }}</b> · {{ kind.blurb }}</p> }
+    }
     <p><a [routerLink]="['/rules', game()]" (click)="helpOpen.set(false)">Watch the demo, full rules and examples ›</a></p>
     <button type="button" (click)="helpOpen.set(false)">Got it</button>
   </app-sheet>
@@ -249,7 +276,12 @@
       @if (hintsUsed() === 0 && mistakeCount() === 0) {
         <p class="flawless">Flawless! No hints, no mistakes.</p>
       }
-      @if (daily()) {
+      @if (worldPeriod()) {
+        @if (attempt()?.rank) { <p class="muted">Rank #{{ attempt()!.rank }} in this challenge</p> }
+        <div class="actions">
+          <a class="button" routerLink="/games/sudoku/world" fragment="world-rankings" [queryParams]="{ period: worldPeriod() }" (click)="resultOpen.set(false)">World rankings</a>
+        </div>
+      } @else if (daily()) {
         @if (attempt()?.rank) {
           <p class="muted">You are #{{ attempt()!.rank }} so far today.</p>
           @if (percentile(); as pct) {
@@ -293,5 +325,5 @@
 }
 
 @if (leaving()) {
-  <app-leave-sheet [text]="daily() ? 'Your daily clock keeps running while you are away. You can come back to this board any time today.' : 'Your board and time are saved. The clock is paused, so you carry on where you stopped.'" (answer)="answerLeave($event)" />
+  <app-leave-sheet [text]="worldPeriod() ? 'Your timer keeps running while you are away. You can resume until this challenge closes.' : daily() ? 'Your daily clock keeps running while you are away. You can come back to this board any time today.' : 'Your board and time are saved. The clock is paused, so you carry on where you stopped.'" (answer)="answerLeave($event)" />
 }

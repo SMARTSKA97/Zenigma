@@ -281,6 +281,7 @@ app.MapMind();
 app.MapDaily();
 app.MapPuzzleDaily();
 app.MapLeaderboards();
+app.MapSudokuWorld();
 app.MapStats();
 app.MapPracticeProgress();
 app.MapCircles();

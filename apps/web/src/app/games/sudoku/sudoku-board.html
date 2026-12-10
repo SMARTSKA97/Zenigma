@@ -1,4 +1,13 @@
-<div class="frame" [class.sand]="sandwich()" [class.lk]="art()?.littles?.length">
+<div class="frame" [class.sand]="sandwich()" [class.outside]="edgeLabels()" [class.distance]="puzzle().rule === 'distances' || puzzle().rule === 'unordered-distances'" [class.lk]="art()?.littles?.length">
+  @if (edgeLabels(); as edges) {
+    @for (edge of edges; track $index; let side = $index) {
+      <div class="clues" [class.top]="side === 0" [class.right]="side === 1" [class.bottom]="side === 2" [class.side]="side === 3">
+        @for (digits of edge; track $index) {
+          <i [attr.aria-label]="digits ? ['Top column ', 'Right row ', 'Bottom column ', 'Left row '][side] + ($index + 1) + ': ' + (puzzle().outside ? digits.split('').join(', ') : digits) : null">{{ digits }}</i>
+        }
+      </div>
+    }
+  }
   @if (sandwich(); as sw) {
     <div class="clues top" aria-hidden="true">
       @for (v of sw.cols; track $index) {
@@ -21,6 +30,7 @@
       [class.selected]="cell.selected"
       [class.peer]="cell.peer"
       [class.diag]="cell.diag"
+      [class.marked-area]="cell.mark"
       [class.same]="cell.same"
       [class.bad]="cell.bad"
       [class.flash]="cell.flash"
@@ -29,10 +39,17 @@
       [class.box-top]="cell.boxTop"
       [disabled]="locked()"
       [style.--d]="cell.delay"
+      [style.--region-hue]="cell.mark?.hue"
       [attr.aria-label]="cell.label"
       [attr.data-i]="cell.i"
       (click)="select(cell.i)"
     >
+      @if (cell.mark?.visible) {
+        <span class="cell-tag" aria-hidden="true">{{ cell.mark?.label }}</span>
+      }
+      @if (cell.claim) {
+        <span class="cell-tag claim" aria-hidden="true">{{ cell.claim }}</span>
+      }
       @if (cell.value) {
         <span class="digit" [class.placed]="!cell.given">{{ cell.value }}</span>
       } @else if (cell.notes.length) {
@@ -54,7 +71,8 @@
         }
       }
       @for (l of a.lines; track $index) {
-        <polyline class="renban" [attr.points]="l" />
+        <polyline [class.renban]="puzzle().rule === 'renban'" [class.booklet-line]="puzzle().rule !== 'renban'"
+          [class.dashed]="puzzle().rule === 'multi-diagonal'" [attr.points]="l" />
       }
       @for (t of a.thermos; track $index) {
         <polyline class="thermo" [attr.points]="t.points" />
@@ -70,6 +88,14 @@
       }
       @for (d of a.dots; track $index) {
         <circle class="dot" [class.black]="d.black" [attr.cx]="d.x" [attr.cy]="d.y" r="0.13" />
+      }
+      @for (sign of a.inequalities; track $index) {
+        <circle class="sign-bg" [attr.cx]="sign.x" [attr.cy]="sign.y" r="0.19" />
+        <polyline class="sign" [attr.points]="sign.points" />
+      }
+      @for (clue of a.divisors; track $index) {
+        <circle class="sign-bg" [attr.cx]="clue.x" [attr.cy]="clue.y" r="0.2" />
+        <text class="divisor" [attr.x]="clue.x" [attr.y]="clue.y" text-anchor="middle" dominant-baseline="central">{{ clue.value }}</text>
       }
       @for (b of a.bars; track $index) {
         <rect class="bar" [attr.x]="b.x" [attr.y]="b.y" [attr.width]="b.w" [attr.height]="b.h" rx="0.04" />

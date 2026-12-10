@@ -3,6 +3,30 @@ import { HapticsService } from '../../core/haptics.service';
 
 import { boxOf, boxShape, extraGroup, onDiagonal, peersOf, sizeOf, SudokuPuzzle } from './engine';
 import { isKindRule } from './kinds';
+import { hasRegions } from './booklet-rules.mjs';
+
+function regionLabels(regions: string): Set<number> {
+  const starts = new Set<number>();
+  const seen = new Set<number>();
+  for (let first = 0; first < 81; first++) {
+    if (seen.has(first)) continue;
+    starts.add(first);
+    seen.add(first);
+    const stack = [first];
+    while (stack.length) {
+      const i = stack.pop()!;
+      const neighbours = [i - 9, i + 9];
+      if (i % 9 > 0) neighbours.push(i - 1);
+      if (i % 9 < 8) neighbours.push(i + 1);
+      for (const j of neighbours) {
+        if (regions[j] !== regions[first] || seen.has(j)) continue;
+        seen.add(j);
+        stack.push(j);
+      }
+    }
+  }
+  return starts;
+}
 
 @Component({
   selector: 'app-sudoku-board',
@@ -69,13 +93,44 @@ export class SudokuBoard {
   /** The region (or box) a cell belongs to. */
   private regionOf(i: number): number {
     const p = this.puzzle();
-    return p.rule === 'jigsaw' ? Number(p.regions![i]) : boxOf(i, this.size());
+    return hasRegions(p.rule) ? Number(p.regions![i]) : boxOf(i, this.size());
   }
 
   protected readonly sandwich = computed(() => {
     const p = this.puzzle();
     return p.rule === 'sandwich' ? { rows: p.rows!, cols: p.cols! } : null;
   });
+
+  protected readonly edgeLabels = computed(() => {
+    const p = this.puzzle();
+    return p.outside ?? p.edgeClues?.map((side) => side.map((clue) => {
+      if (clue.length === 3) return `${clue[0]}–${clue[1]}:${clue[2]}`;
+      return clue.join(' ');
+    }));
+  });
+
+  private readonly marks = computed(() => {
+    const puzzle = this.puzzle();
+    const marks = new Map<number, { label: string; visible: boolean; hue: number; position?: number }>();
+    const letter = (n: number) => String.fromCharCode(65 + n);
+    const hue = (n: number) => (24 + n * 137) % 360;
+    if (puzzle.rule === 'toroidal') {
+      const labels = regionLabels(puzzle.regions!);
+      for (let i = 0; i < 81; i++) {
+        const group = Number(puzzle.regions![i]);
+        marks.set(i, { label: letter(group), visible: labels.has(i), hue: hue(group) });
+      }
+    }
+    puzzle.extraRegions?.forEach((region, group) => region.forEach((i) => {
+      marks.set(i, { label: letter(group), visible: Math.min(...region) === i, hue: hue(group) });
+    }));
+    puzzle.clones?.forEach((pair, group) => pair.forEach((shape) => shape.forEach((i, position) => {
+      marks.set(i, { label: letter(group), visible: position === 0, hue: hue(group), position: position + 1 });
+    })));
+    return marks;
+  });
+
+  private readonly claimed = computed(() => new Map(this.puzzle().claimed ?? []));
 
   /** What is drawn over the grid: thermometers, Renban lines, arrows, cages, bars and the even/odd shapes. */
   protected readonly art = computed(() => {
@@ -91,9 +146,20 @@ export class SudokuBoard {
     const cageLines: number[][] = [];
     const bars: { x: number; y: number; w: number; h: number }[] = [];
     const sums: { x: number; y: number; sum: number }[] = [];
-    if (p.rule === 'even-odd') {
-      for (let i = 0; i < 81; i++) if (p.parity![i] !== '.') shapes.push({ ...xy(i), circle: p.parity![i] === 'e' });
+    if (p.rule === 'even-odd' || p.rule === 'odd-even') {
+      const circle = p.rule === 'odd-even' ? 'o' : 'e';
+      for (let i = 0; i < 81; i++) if (p.parity![i] !== '.') shapes.push({ ...xy(i), circle: p.parity![i] === circle });
     }
+    for (const i of p.marked ?? []) shapes.push({ ...xy(i), circle: true });
+    const inequalities = (p.inequalities ?? []).map(([small, large]) => {
+      const a = xy(small);
+      const b = xy(large);
+      const x = (a.x + b.x) / 2;
+      const y = (a.y + b.y) / 2;
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      return { x, y, points: `${x + 0.10 * dx - 0.13 * dy},${y + 0.10 * dy + 0.13 * dx} ${x - 0.10 * dx},${y - 0.10 * dy} ${x + 0.10 * dx + 0.13 * dy},${y + 0.10 * dy - 0.13 * dx}` };
+    });
     for (const t of p.thermos ?? []) {
       const b = xy(t[0]);
       thermos.push({ points: t.map((c) => `${xy(c).x},${xy(c).y}`).join(' '), bx: b.x, by: b.y });
@@ -116,7 +182,8 @@ export class SudokuBoard {
       const wing = (d: number) => `${end.x - Math.cos(ang + d) * 0.24},${end.y - Math.sin(ang + d) * 0.24}`;
       arrows.push({ cx: c.x, cy: c.y, points: pts.map((q) => `${q.x},${q.y}`).join(' '), head: `${wing(0.5)} ${end.x},${end.y} ${wing(-0.5)}` });
     }
-    for (const [sum, ...cs] of p.cages ?? []) {
+    const cages = [...(p.cages ?? []), ...(p.hiddenCages ?? []).map((cells) => [0, ...cells])];
+    for (const [sum, ...cs] of cages) {
       const set = new Set(cs);
       const inset = 0.09;
       for (const c of cs) {
@@ -128,7 +195,7 @@ export class SudokuBoard {
         if (!set.has(c + 1) || x === 8) cageLines.push([x + 1 - inset, y + inset, x + 1 - inset, y + 1 - inset]);
       }
       const head = Math.min(...cs);
-      sums.push({ x: (head % 9) + 0.12, y: Math.floor(head / 9) + 0.3, sum });
+      if (sum) sums.push({ x: (head % 9) + 0.12, y: Math.floor(head / 9) + 0.3, sum });
     }
     for (const [a, b] of p.bars ?? []) {
       const lo = Math.min(a, b);
@@ -136,7 +203,10 @@ export class SudokuBoard {
       if (hi - lo === 1) bars.push({ x: (hi % 9) - 0.07, y: Math.floor(hi / 9) + 0.32, w: 0.14, h: 0.36 });
       else bars.push({ x: (hi % 9) + 0.32, y: Math.floor(hi / 9) - 0.07, w: 0.36, h: 0.14 });
     }
-    return { shapes, lines, dots, littles, thermos, arrows, cageLines, bars, sums };
+    const divisors = (p.divisors ?? []).map(([a, b, value]) => ({
+      x: (xy(a).x + xy(b).x) / 2, y: (xy(a).y + xy(b).y) / 2, value,
+    }));
+    return { shapes, lines, dots, littles, thermos, arrows, cageLines, bars, sums, inequalities, divisors };
   });
 
   protected readonly cells = computed(() => {
@@ -149,23 +219,30 @@ export class SudokuBoard {
     const done = this.completed();
     const notes = this.notes();
     const selValue = sel === null ? 0 : board[sel];
-    const jig = puzzle.rule === 'jigsaw';
-    return board.map((value, i) => ({
-      i,
-      delay: ((i % SIZE) + Math.floor(i / SIZE)) * 0.03 + 's',
-      value,
-      notes: value || !notes[i] ? [] : this.numbers().map((n) => (notes[i] & (1 << n) ? String(n) : '')),
-      given: puzzle.givens[i] !== '0',
-      selected: sel === i,
-      diag: (puzzle.rule === 'diagonal' && onDiagonal(i, SIZE)) || (puzzle.rule === 'windoku' && extraGroup('windoku', i, SIZE) >= 0),
-      peer: !this.blind() && sel !== null && sel !== i && peersOf(sel, SIZE, puzzle).includes(i),
-      same: !this.blind() && sel !== null && sel !== i && selValue !== 0 && value === selValue,
-      bad: bad.has(i),
-      flash: done.has(i) && !this.solved(),
-      boxLeft: i % SIZE !== 0 && (jig ? this.regionOf(i) !== this.regionOf(i - 1) : (i % SIZE) % bw === 0),
-      boxTop: i >= SIZE && (jig ? this.regionOf(i) !== this.regionOf(i - SIZE) : Math.floor(i / SIZE) % bh === 0),
-      label: `Row ${Math.floor(i / SIZE) + 1}, column ${(i % SIZE) + 1}, ${value ? value : 'empty'}${puzzle.givens[i] !== '0' ? ', fixed' : ''}`,
-    }));
+    const jig = hasRegions(puzzle.rule);
+    return board.map((value, i) => {
+      const mark = this.marks().get(i);
+      const claim = this.claimed().get(i);
+      const group = mark ? `, ${mark.position ? 'clone' : 'region'} ${mark.label}${mark.position ? ', position ' + mark.position : ''}` : '';
+      return {
+        i,
+        delay: ((i % SIZE) + Math.floor(i / SIZE)) * 0.03 + 's',
+        value,
+        notes: value || !notes[i] ? [] : this.numbers().map((n) => (notes[i] & (1 << n) ? String(n) : '')),
+        given: puzzle.givens[i] !== '0',
+        selected: sel === i,
+        diag: ((puzzle.rule === 'diagonal' || puzzle.rule === 'anti-diagonal') && onDiagonal(i, SIZE)) || (puzzle.rule === 'windoku' && extraGroup('windoku', i, SIZE) >= 0),
+        peer: !this.blind() && sel !== null && sel !== i && peersOf(sel, SIZE, puzzle).includes(i),
+        same: !this.blind() && sel !== null && sel !== i && selValue !== 0 && value === selValue,
+        bad: bad.has(i),
+        flash: done.has(i) && !this.solved(),
+        boxLeft: i % SIZE !== 0 && (jig ? this.regionOf(i) !== this.regionOf(i - 1) : (i % SIZE) % bw === 0),
+        boxTop: i >= SIZE && (jig ? this.regionOf(i) !== this.regionOf(i - SIZE) : Math.floor(i / SIZE) % bh === 0),
+        mark,
+        claim,
+        label: `Row ${Math.floor(i / SIZE) + 1}, column ${(i % SIZE) + 1}, ${value ? value : 'empty'}${puzzle.givens[i] !== '0' ? ', fixed' : ''}${group}${claim ? ', suggested digit ' + claim : ''}${puzzle.marked?.includes(i) ? ', shaded circle' : ''}`,
+      };
+    });
   });
 
   protected select(index: number): void {

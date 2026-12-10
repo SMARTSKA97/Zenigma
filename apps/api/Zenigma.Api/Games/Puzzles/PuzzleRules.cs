@@ -23,7 +23,8 @@ public static class PuzzleRules
         .. new[] { Queens, Tango }.SelectMany(game => new[] { "easy", "medium", "hard", "challenging", "insane" }.Select(tier => $"{game}-classic-{tier}")),
         .. new[] { "classic", "mini" }.SelectMany(kind => new[] { "easy", "medium", "hard", "challenging", "insane" }.Select(tier => $"sudoku-{kind}-{tier}")),
         "sudoku-diagonal", "sudoku-knight", "sudoku-king", "sudoku-nonconsec", "sudoku-windoku", "sudoku-disjoint",
-        .. new[] { "even-odd", "consecutive", "thermo", "killer", "jigsaw", "arrow", "sandwich", "renban", "kropki", "little" }.Select(kind => $"sudoku-{kind}"),
+        .. new[] { "even-odd", "consecutive", "thermo", "killer", "jigsaw", "arrow", "sandwich", "renban", "kropki", "little", "outside", "inequality", "kropki-pairs", "odd-even" }.Select(kind => $"sudoku-{kind}"),
+        .. SudokuBookletRules.Rules.Select(kind => $"sudoku-{kind}"),
         .. new[] { Zip, Patches }.SelectMany(game => new[] { "easy", "medium", "hard", "challenging", "insane" }.Select(tier => $"{game}-classic-{tier}")),
         "zip-walls", "zip-holes", "patches-shapes", "patches-numbers",
     ];
@@ -228,8 +229,8 @@ public static class PuzzleRules
         if (cells.Any(c => c < '1' || c > '0' + n)) return false;
         var rule = puzzle.TryGetProperty("rule", out var ruleElement) && ruleElement.ValueKind == JsonValueKind.String ? ruleElement.GetString() : null;
         // Jigsaw: nine irregular regions (81 characters, '0' to '8') take the place of the 3x3 boxes.
-        var regionIds = rule == "jigsaw" ? puzzle.GetProperty("regions").GetString()! : null;
-        if (regionIds is not null && (regionIds.Length != 81 || regionIds.Any(c => c < '0' || c > '8'))) return false;
+        var regionIds = rule is "jigsaw" or "toroidal" ? puzzle.GetProperty("regions").GetString()! : null;
+        if (rule is "jigsaw" or "toroidal" && (regionIds is null || regionIds.Length != 81 || regionIds.Any(c => c < '0' || c > '8'))) return false;
 
         for (var i = 0; i < n * n; i++)
         {
@@ -316,9 +317,13 @@ public static class PuzzleRules
                         if (!spot.Add(cells[(b / 3 * 3 + g / 3) * n + b % 3 * 3 + g % 3])) return false;
                 }
             }
-            else if (rule is "even-odd" or "consecutive" or "thermo" or "killer" or "jigsaw" or "arrow" or "sandwich" or "renban" or "kropki" or "little")
+            else if (rule is "even-odd" or "consecutive" or "thermo" or "killer" or "jigsaw" or "arrow" or "sandwich" or "renban" or "kropki" or "little" or "outside" or "inequality" or "kropki-pairs" or "odd-even")
             {
                 return VerifySudokuKind(rule, puzzle, cells);
+            }
+            else if (SudokuBookletRules.Rules.Contains(rule))
+            {
+                return SudokuBookletRules.Verify(rule, puzzle, cells);
             }
             else
             {
@@ -337,6 +342,7 @@ public static class PuzzleRules
         switch (rule)
         {
             case "even-odd":
+            case "odd-even":
             {
                 var parity = puzzle.GetProperty("parity").GetString()!;
                 if (parity.Length != 81) return false;
@@ -348,6 +354,49 @@ public static class PuzzleRules
                 }
                 return true;
             }
+            case "outside":
+            {
+                var edges = puzzle.GetProperty("outside");
+                if (edges.GetArrayLength() != 4) return false;
+                for (var side = 0; side < 4; side++)
+                {
+                    if (edges[side].GetArrayLength() != 9) return false;
+                    for (var line = 0; line < 9; line++)
+                    {
+                        var digits = new HashSet<char>();
+                        for (var offset = 0; offset < 3; offset++)
+                        {
+                            var cell = side switch
+                            {
+                                0 => offset * 9 + line,
+                                1 => line * 9 + 8 - offset,
+                                2 => (8 - offset) * 9 + line,
+                                _ => line * 9 + offset,
+                            };
+                            digits.Add(cells[cell]);
+                        }
+                        if (edges[side][line].GetString() is not { } clue || !clue.All(digits.Contains)) return false;
+                    }
+                }
+                return true;
+            }
+            case "inequality":
+                foreach (var item in puzzle.GetProperty("inequalities").EnumerateArray())
+                {
+                    var pair = Ints(item);
+                    if (pair.Length != 2 || pair.Any(i => i is < 0 or >= 81) || v[pair[0]] >= v[pair[1]]) return false;
+                }
+                return true;
+            case "kropki-pairs":
+                foreach (var item in puzzle.GetProperty("dots").EnumerateArray())
+                {
+                    var dot = Ints(item);
+                    if (dot.Length != 3 || dot[0] is < 0 or >= 81 || dot[1] is < 0 or >= 81) return false;
+                    var a = v[dot[0]];
+                    var b = v[dot[1]];
+                    if (dot[2] == 1 ? Math.Abs(a - b) != 1 : dot[2] != 2 || (a != 2 * b && b != 2 * a)) return false;
+                }
+                return true;
             case "consecutive":
             {
                 var bars = new HashSet<(int, int)>();

@@ -94,10 +94,10 @@ public class PuzzleTests : IClassFixture<PuzzleFactory>
 
     public PuzzleTests(PuzzleFactory factory) => _factory = factory;
 
-    private static (JsonElement puzzle, JsonElement solution) ValidVector(string game)
+    private static (JsonElement puzzle, JsonElement solution) ValidVector(string game, string? name = null)
     {
         using var doc = JsonDocument.Parse(File.ReadAllText(Path.Combine(VectorsDir, $"{game}.json")));
-        var c = doc.RootElement.EnumerateArray().First(x => x.GetProperty("valid").GetBoolean());
+        var c = doc.RootElement.EnumerateArray().First(x => x.GetProperty("valid").GetBoolean() && (name is null || x.GetProperty("name").GetString() == name));
         return (c.GetProperty("puzzle").Clone(), c.GetProperty("solution").Clone());
     }
 
@@ -105,7 +105,7 @@ public class PuzzleTests : IClassFixture<PuzzleFactory>
     {
         using var scope = _factory.Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        var today = IstClock.Today(DateTimeOffset.UtcNow);
+        var (today, _) = SudokuWorld.Window(game, IstClock.Today(DateTimeOffset.UtcNow));
         var json = puzzle.GetRawText();
         await db.Database.ExecuteSqlInterpolatedAsync(
             $"INSERT INTO daily_puzzles (game, puzzle_date, puzzle) VALUES ({game}, {today}, {json}::jsonb) ON CONFLICT (game, puzzle_date) DO UPDATE SET puzzle = EXCLUDED.puzzle");
@@ -122,6 +122,59 @@ public class PuzzleTests : IClassFixture<PuzzleFactory>
         var body = await response.Content.ReadFromJsonAsync<JsonElement>(Json);
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", body.GetProperty("accessToken").GetString());
         return (client, device);
+    }
+
+    [DbFact]
+    public async Task World_challenges_have_their_own_windows_and_rankings()
+    {
+        var (weeklyPuzzle, weeklySolution) = ValidVector(PuzzleRules.Sudoku, "9x9 toroidal valid");
+        var (monthlyPuzzle, monthlySolution) = ValidVector(PuzzleRules.Sudoku, "9x9 pinocchio valid");
+        await SeedTodayAsync(SudokuWorld.Weekly, weeklyPuzzle);
+        await SeedTodayAsync(SudokuWorld.Monthly, monthlyPuzzle);
+        var (player, deviceId) = await SignUpAsync("World Solver");
+        var (rival, rivalDevice) = await SignUpAsync("Fast Solver");
+        using var scope = _factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+
+        async Task Solve(HttpClient client, Guid device, string game, string rule, JsonElement solution, int seconds, int rank)
+        {
+            var root = $"/daily/{game}";
+            var state = await client.GetFromJsonAsync<JsonElement>($"{root}?deviceId={device}", Json);
+            var date = state.GetProperty("date").GetString();
+            var (from, to) = SudokuWorld.Window(game, IstClock.Today(DateTimeOffset.UtcNow));
+            Assert.Equal(from.ToString("yyyy-MM-dd"), date);
+            Assert.Equal(rule, state.GetProperty("variant").GetString());
+            Assert.Equal(to, IstClock.Today(state.GetProperty("nextRolloverUtc").GetDateTimeOffset()));
+            Assert.Equal(JsonValueKind.Null, state.GetProperty("attempt").ValueKind);
+
+            var start = await client.PostAsJsonAsync($"{root}/start", new { deviceId = device, date });
+            Assert.Equal(HttpStatusCode.OK, start.StatusCode);
+            var expired = await client.PostAsJsonAsync($"{root}/submit", new { deviceId = device, solution, date = from.AddDays(-1).ToString("yyyy-MM-dd") });
+            Assert.Equal(HttpStatusCode.Conflict, expired.StatusCode);
+            Assert.Equal("challenge-expired", (await expired.Content.ReadFromJsonAsync<JsonElement>(Json)).GetProperty("error").GetString());
+
+            await db.PuzzleAttempts.Where(a => a.Game == game && a.PuzzleDate == from && a.DeviceId == device)
+                .ExecuteUpdateAsync(set => set.SetProperty(a => a.StartedAt, DateTimeOffset.UtcNow.AddSeconds(-seconds)));
+            var done = await client.PostAsJsonAsync($"{root}/submit", new { deviceId = device, solution, date });
+            Assert.Equal(HttpStatusCode.OK, done.StatusCode);
+            Assert.Equal(rank, (await done.Content.ReadFromJsonAsync<JsonElement>(Json)).GetProperty("attempt").GetProperty("rank").GetInt32());
+        }
+
+        await Solve(player, deviceId, SudokuWorld.Weekly, "toroidal", weeklySolution, 90, 1);
+        await Solve(player, deviceId, SudokuWorld.Monthly, "pinocchio", monthlySolution, 90, 1);
+        await Solve(rival, rivalDevice, SudokuWorld.Weekly, "toroidal", weeklySolution, 10, 1);
+
+        var overall = await player.GetFromJsonAsync<JsonElement>("/sudoku-world/leaderboard?period=all", Json);
+        var me = overall.GetProperty("me");
+        Assert.Equal(1, me.GetProperty("rank").GetInt32());
+        Assert.Equal(2, me.GetProperty("value").GetInt32());
+        Assert.True(me.GetProperty("secondary").GetInt64() >= 0);
+
+        var weekly = await _factory.CreateClient().GetFromJsonAsync<JsonElement>("/sudoku-world/leaderboard?period=weekly", Json);
+        var leader = weekly.GetProperty("entries")[0];
+        Assert.Equal("Fast Solver", leader.GetProperty("name").GetString());
+        Assert.Equal(1, leader.GetProperty("value").GetInt32());
+        Assert.Equal(JsonValueKind.Null, weekly.GetProperty("me").ValueKind);
     }
 
     [DbFact]

@@ -23,9 +23,10 @@ export interface PuzzleDailyState {
   date: string;
   nextRolloverUtc: string;
   attempt: PuzzleAttempt | null;
+  variant?: string;
 }
 
-export type SubmitResult = { ok: true; state: PuzzleDailyState } | { ok: false; error: 'incorrect' | 'too-fast' | 'not-active-device' | 'already-finished' | 'failed' };
+export type SubmitResult = { ok: true; state: PuzzleDailyState } | { ok: false; error: 'incorrect' | 'too-fast' | 'not-active-device' | 'already-finished' | 'challenge-expired' | 'failed' };
 
 /** The server side of a daily grid puzzle: it reveals the puzzle, starts the clock and checks the solution. */
 @Injectable({ providedIn: 'root' })
@@ -43,10 +44,10 @@ export class PuzzleDailyService {
   }
 
   /** Starts today's attempt, or resumes it on this device. The clock starts at the server when the puzzle is revealed. */
-  async start(game: string): Promise<PuzzleDailyState> {
+  async start(game: string, date?: string): Promise<PuzzleDailyState> {
     const deviceId = await this.device.deviceId();
     try {
-      return await firstValueFrom(this.http.post<PuzzleDailyState>(this.url(game, '/start'), { deviceId, platform: 'web' }));
+      return await firstValueFrom(this.http.post<PuzzleDailyState>(this.url(game, '/start'), { deviceId, platform: 'web', date }));
     } catch (error) {
       // "already played" and "playing elsewhere" come back with the current state.
       if (error instanceof HttpErrorResponse && error.status === 409 && error.error?.state) return error.error.state as PuzzleDailyState;
@@ -54,20 +55,20 @@ export class PuzzleDailyService {
     }
   }
 
-  async heartbeat(game: string): Promise<void> {
+  async heartbeat(game: string, date?: string): Promise<void> {
     const deviceId = await this.device.deviceId();
-    await firstValueFrom(this.http.post(this.url(game, '/heartbeat'), { deviceId })).catch(() => undefined);
+    await firstValueFrom(this.http.post(this.url(game, '/heartbeat'), { deviceId, date })).catch(() => undefined);
   }
 
-  async submit(game: string, solution: unknown, hints = 0): Promise<SubmitResult> {
+  async submit(game: string, solution: unknown, hints = 0, date?: string): Promise<SubmitResult> {
     const deviceId = await this.device.deviceId();
     try {
-      const state = await firstValueFrom(this.http.post<PuzzleDailyState>(this.url(game, '/submit'), { deviceId, solution, hints }));
+      const state = await firstValueFrom(this.http.post<PuzzleDailyState>(this.url(game, '/submit'), { deviceId, solution, hints, date }));
       return { ok: true, state };
     } catch (error) {
       if (error instanceof HttpErrorResponse) {
         const code = error.error?.error as string | undefined;
-        if (code === 'incorrect' || code === 'too-fast' || code === 'not-active-device' || code === 'already-finished') return { ok: false, error: code };
+        if (code === 'incorrect' || code === 'too-fast' || code === 'not-active-device' || code === 'already-finished' || code === 'challenge-expired') return { ok: false, error: code };
       }
       return { ok: false, error: 'failed' };
     }

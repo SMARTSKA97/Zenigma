@@ -41,6 +41,8 @@ import { PracticeStore } from './practice.store';
 import { parMs, starsFor } from './par';
 import { shareCard } from './share';
 import { PuzzleAttempt, PuzzleDailyService, PuzzleDailyState } from './puzzle-daily.service';
+import { SudokuPuzzle } from '../sudoku/engine';
+import { sudokuVariant, worldGame, worldLabel, WorldPeriod } from '../sudoku/world/world-catalog';
 
 type Phase = 'loading' | 'signin' | 'offline' | 'unavailable' | 'ready' | 'playing' | 'blocked' | 'finished' | 'practice';
 
@@ -79,9 +81,18 @@ export class PuzzlePage {
 
   private readonly params = toSignal(this.route.paramMap);
   private readonly data = toSignal(this.route.data);
+  protected readonly worldPeriod = computed(() => this.data()?.['worldPeriod'] as WorldPeriod | undefined);
+  protected readonly worldTitle = computed(() => {
+    const period = this.worldPeriod();
+    return period ? `${worldLabel(period)} challenge` : null;
+  });
+  private readonly timedGame = computed(() => {
+    const period = this.worldPeriod();
+    return period ? worldGame(period) : this.game();
+  });
 
   protected readonly game = computed<PuzzleGameId>(() => {
-    const id = this.params()?.get('game') ?? '';
+    const id = this.params()?.get('game') ?? this.data()?.['game'] ?? '';
     return isPuzzleGame(id) ? id : 'queens';
   });
   /** Sudoku and any other game with variants: classic, mini... (practice only; the daily has one kind). */
@@ -95,6 +106,13 @@ export class PuzzlePage {
 
   protected readonly phase = signal<Phase>('loading');
   protected readonly puzzle = signal<unknown>(null);
+  private readonly worldVariant = signal<string | undefined>(undefined);
+  protected readonly sudokuKind = computed(() => {
+    if (this.game() !== 'sudoku') return undefined;
+    const rule = this.worldPeriod() ? this.worldVariant() : (this.puzzle() as SudokuPuzzle | null)?.rule;
+    if (!rule) return undefined;
+    return sudokuVariant(rule);
+  });
   protected readonly state = signal<unknown>(null);
   protected readonly history = signal<unknown[]>([]);
   /** Boards undone, newest first, for Redo. A new move clears them. */
@@ -148,6 +166,11 @@ export class PuzzlePage {
   /** Daily clock: when the server started the attempt. */
   private serverStart = 0;
   private readonly checking = signal(false);
+  protected readonly canSubmitWorld = computed(() => {
+    const puzzle = this.puzzle();
+    const state = this.state();
+    return !!this.worldPeriod() && !this.locked() && !!puzzle && !!state && ADAPTERS.sudoku.isSolved(puzzle, state);
+  });
 
   /** Rule breaks, calculated at once but only shown once the player pauses (so a move in progress is never flagged). */
   private readonly found = computed(() => {
@@ -175,15 +198,24 @@ export class PuzzlePage {
   protected readonly bestMs = computed(() => this.practiceStore.bestMs(this.track(), this.level()));
 
   protected readonly difficulty = computed(() => dailyDifficulty(this.dateLabel()));
-  protected readonly subtitle = computed(() => (this.daily() ? `Daily · ${this.dateLabel() || 'today'}` : `Practice · Level ${this.level()}`));
+  protected readonly subtitle = computed(() => this.worldTitle() ?? (this.daily() ? `Daily · ${this.dateLabel() || 'today'}` : `Practice · Level ${this.level()}`));
   protected readonly untilNext = computed(() => {
     const target = this.nextRollover();
     if (!target) return 'a while';
     const minutes = Math.max(0, Math.ceil((Date.parse(target) - this.now()) / 60000));
-    return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+    return minutes >= 1440 ? `${Math.floor(minutes / 1440)}d ${Math.floor((minutes % 1440) / 60)}h` : `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
   });
 
   protected readonly panel = computed(() => {
+    if (this.worldPeriod()) {
+      switch (this.phase()) {
+        case 'signin': return { title: 'Sign in to play', text: 'Everyone solves the same grid. Sign in to save your time and enter the World rankings.' };
+        case 'offline': return { title: 'Challenge connection lost', text: 'Reconnect to get your challenge and submit your time.' };
+        case 'unavailable': return { title: 'Challenge unavailable', text: 'A puzzle has yet to be scheduled for this period.' };
+        case 'ready': return { title: this.worldTitle(), text: 'Your timer starts when the grid is revealed and keeps running until you solve it. You can resume during this challenge period.' };
+        default: return { title: 'Playing on another device', text: 'You can resume here when the other device has been idle for a couple of minutes.' };
+      }
+    }
     switch (this.phase()) {
       case 'signin':
         return { title: 'Sign in to play the daily', text: 'Everyone gets the same puzzle each day and your time goes on the leaderboard.' };
@@ -389,7 +421,7 @@ export class PuzzlePage {
   // ---------------------------------------------------------------------------------------------- daily
 
   private dailyKey(): string {
-    return `puzzle.daily.${this.game()}.${this.dateLabel()}`;
+    return `puzzle.daily.${this.timedGame()}.${this.dateLabel()}`;
   }
 
   protected async loadDaily(): Promise<void> {
@@ -400,9 +432,9 @@ export class PuzzlePage {
     if (!this.sync.online()) return void this.phase.set('offline');
     this.phase.set('loading');
     try {
-      this.applyDaily(await this.dailyApi.state(this.game()));
+      this.applyDaily(await this.dailyApi.state(this.timedGame()));
       // No "start" button: today's puzzle opens as soon as the screen does.
-      if (this.phase() === 'ready') void this.startDaily();
+      if (this.phase() === 'ready' && !this.worldPeriod()) void this.startDaily();
     } catch (error) {
       this.phase.set((error as { status?: number }).status === 404 ? 'unavailable' : 'offline');
     }
@@ -411,8 +443,12 @@ export class PuzzlePage {
   protected async startDaily(): Promise<void> {
     this.busy.set(true);
     try {
-      this.applyDaily(await this.dailyApi.start(this.game()));
-    } catch {
+      this.applyDaily(await this.dailyApi.start(this.timedGame(), this.worldPeriod() ? this.dateLabel() : undefined));
+    } catch (error) {
+      if ((error as { error?: { error?: string } }).error?.error === 'challenge-expired') {
+        await this.loadDaily();
+        return;
+      }
       this.phase.set('offline');
     } finally {
       this.busy.set(false);
@@ -420,6 +456,8 @@ export class PuzzlePage {
   }
 
   private applyDaily(state: PuzzleDailyState): void {
+    if (this.destroyRef.destroyed) return;
+    this.worldVariant.set(state.variant);
     this.dateLabel.set(state.date);
     this.nextRollover.set(state.nextRolloverUtc);
     const attempt = state.attempt;
@@ -433,12 +471,13 @@ export class PuzzlePage {
     this.history.set([]);
     this.future.set([]);
     void this.store.getMeta<{ state: unknown; hints?: number }>(this.dailyKey()).then((saved) => {
+      if (this.destroyRef.destroyed || this.attempt() !== attempt) return;
       this.hintsUsed.set(Math.max(attempt.hints ?? 0, saved?.hints ?? 0));
       this.state.set(saved?.state ?? ADAPTERS[this.game()].blank(attempt.puzzle));
       this.phase.set('playing');
     });
     clearInterval(this.heartbeat);
-    this.heartbeat = setInterval(() => void this.dailyApi.heartbeat(this.game()), 45_000);
+    this.heartbeat = setInterval(() => void this.dailyApi.heartbeat(this.timedGame(), this.worldPeriod() ? this.dateLabel() : undefined), 45_000);
   }
 
   // ---------------------------------------------------------------------------------------------- playing
@@ -561,11 +600,11 @@ export class PuzzlePage {
     }
   }
 
-  private async checkSolved(): Promise<void> {
+  protected async checkSolved(): Promise<void> {
     const p = this.puzzle();
     const s = this.state();
     const game = this.game();
-    if (!p || !s) return;
+    if (!p || !s || this.locked()) return;
     const solution = ADAPTERS[game].solution(p, s);
     if (!ADAPTERS[game].isSolved(p, s)) {
       // A full board that is wrong: say so, but only once the player pauses (any further move cancels the warning).
@@ -584,7 +623,8 @@ export class PuzzlePage {
       this.checking.set(true);
       // Hint spends reach the server first, so the pool is debited together with the result; hints used offline are reported now.
       await this.hintsSync.sync();
-      const result = await this.dailyApi.submit(game, solution, this.hintsUsed());
+      const world = this.worldPeriod();
+      const result = await this.dailyApi.submit(this.timedGame(), solution, this.hintsUsed(), world ? this.dateLabel() : undefined);
       this.checking.set(false);
       if (result.ok) {
         clearInterval(this.heartbeat);
@@ -592,14 +632,21 @@ export class PuzzlePage {
         this.finalMs.set(result.state.attempt?.elapsedMs ?? this.elapsed());
         this.solved.set(true);
         this.haptics.success();
-        this.wallet.earn('daily', `daily:${game}:${result.state.date}`, 'Daily solved');
-        this.wallet.note('daily');
         void this.store.deleteMeta(this.dailyKey());
-        this.boards.clearBoards(); // the boards just changed
-        setTimeout(() => void this.widgetSvc.refresh(), 1500);
-        setTimeout(() => void this.upNext.refresh(), 1800); // notes the day's puzzle half of the streak once the server has the result
+        if (!world) {
+          this.wallet.earn('daily', `daily:${game}:${result.state.date}`, 'Daily solved');
+          this.wallet.note('daily');
+          this.boards.clearBoards();
+          setTimeout(() => void this.widgetSvc.refresh(), 1500);
+          setTimeout(() => void this.upNext.refresh(), 1800);
+        }
         setTimeout(() => this.resultOpen.set(true), 900);
       } else {
+        if (world && result.error === 'challenge-expired') {
+          await this.loadDaily();
+          this.flash('A new challenge period has started.');
+          return;
+        }
         this.flash(
           result.error === 'too-fast'
             ? 'That was suspiciously fast. Try again.'
@@ -609,7 +656,7 @@ export class PuzzlePage {
                 ? 'Not quite right.'
                 : 'Could not reach the server. Try again.',
         );
-        if (result.error === 'not-active-device') void this.loadDaily();
+        if (result.error === 'not-active-device' || (world && result.error === 'already-finished')) void this.loadDaily();
       }
       return;
     }

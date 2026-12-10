@@ -1,0 +1,110 @@
+:host {
+  display: block;
+}
+
+.world {
+  width: min(100%, 58rem);
+  margin-inline: auto;
+}
+
+.hero {
+  position: relative;
+  overflow: hidden;
+  padding: clamp(1.25rem, 5vw, 3rem);
+  border: 1px solid var(--line);
+  border-radius: 1.4rem;
+  background: linear-gradient(130deg, var(--surface), color-mix(in srgb, #7663d7 19%, var(--surface)));
+}
+
+.hero app-glyph {
+  position: absolute;
+  right: 6%;
+  bottom: 0;
+  width: clamp(5rem, 22vw, 12rem);
+  opacity: 0.22;
+  pointer-events: none;
+}
+
+.hero h1 {
+  margin-block: 0.8rem 0.35rem;
+  font-size: clamp(2rem, 6vw, 3.6rem);
+}
+
+.hero p {
+  position: relative;
+  max-width: 30rem;
+  margin-bottom: 0;
+}
+
+section {
+  margin-block: 2rem;
+}
+
+.challenge-grid, .variant-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  gap: 0.75rem;
+}
+
+.challenge, .variant {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  padding: 1rem;
+  color: var(--ink);
+  text-decoration: none;
+}
+
+.challenge strong {
+  font-size: 1.2rem;
+}
+
+.action {
+  margin-top: auto;
+  padding-top: 0.5rem;
+  font-weight: 700;
+}
+
+.variant strong span {
+  float: right;
+}
+.variant-group {
+  margin: 1.35rem 0 0.65rem;
+}
+
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  margin-block: 0.75rem;
+}
+
+.filters button[aria-pressed='true'] {
+  background: var(--ink);
+  color: var(--bg);
+}
+
+.results {
+  overflow-x: auto;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+}
+
+th, td {
+  padding: 0.65rem;
+  border-bottom: 1px solid var(--line);
+}
+
+th:nth-child(n + 3), td:nth-child(n + 3) {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.me {
+  background: color-mix(in srgb, #7663d7 18%, var(--surface));
+}

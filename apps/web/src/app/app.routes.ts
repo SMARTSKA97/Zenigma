@@ -14,6 +14,13 @@ export const routes: Routes = [
   { path: 'games/word-guess', loadComponent: wordGuess, data: { mode: 'practice' } },
   { path: 'mind/:game', canDeactivate: [leaveGuard], canMatch: [mindPlayable], loadComponent: () => import('./games/mind/mind-page').then((m) => m.MindPage) },
   { path: 'speed/:game', canDeactivate: [leaveGuard], loadComponent: () => import('./features/speed/speed-round').then((m) => m.SpeedRound) },
+  { path: 'games/sudoku/world', loadComponent: () => import('./games/sudoku/world/world-page').then((m) => m.SudokuWorldPage) },
+  ...(['daily', 'weekly', 'monthly'] as const).map((worldPeriod) => ({
+    path: `games/sudoku/world/${worldPeriod}`,
+    canDeactivate: [leaveGuard],
+    loadComponent: puzzle,
+    data: { mode: 'daily', game: 'sudoku', worldPeriod },
+  })),
   { path: 'games/:game/levels', loadComponent: () => import('./features/levels/level-map').then((m) => m.LevelMap) },
   { path: 'games/:game/:variant/levels', canMatch: [variantPlayable], loadComponent: () => import('./features/levels/level-map').then((m) => m.LevelMap) },
   { path: 'games/:game/:variant', canMatch: [variantPlayable], canDeactivate: [leaveGuard], loadComponent: puzzle, data: { mode: 'practice' } },

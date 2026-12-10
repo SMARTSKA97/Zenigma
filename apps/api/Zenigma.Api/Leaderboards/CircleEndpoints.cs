@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using Zenigma.Api.Auth;
 using Zenigma.Api.Data;
+using Zenigma.Api.Games.Puzzles;
 using Zenigma.Api.Infrastructure;
 
 namespace Zenigma.Api.Leaderboards;
@@ -91,11 +92,11 @@ public static class CircleEndpoints
                 JOIN circles c ON c.id = mine.circle_id
                 JOIN circle_members m ON m.circle_id = c.id AND m.user_id <> @u
                 JOIN "AspNetUsers" u ON u."Id" = m.user_id
-                LEFT JOIN puzzle_attempts a ON a.user_id = m.user_id AND a.puzzle_date = @d AND a.status = 'solved'
+                LEFT JOIN puzzle_attempts a ON a.user_id = m.user_id AND a.puzzle_date = @d AND a.status = 'solved' AND a.game = ANY(@games)
                 WHERE mine.user_id = @u
                 GROUP BY c.id, c.name, u."Id", u."DisplayName"
                 ORDER BY c.name, "Solved" DESC, "Name"
-                """, new NpgsqlParameter("u", me), new NpgsqlParameter("d", date)).ToListAsync(ct);
+                """, new NpgsqlParameter("u", me), new NpgsqlParameter("d", date), new NpgsqlParameter("games", PuzzleRules.Games)).ToListAsync(ct);
             var circles = rows
                 .GroupBy(r => (r.CircleId, r.CircleName))
                 .Select(g => new CircleTodayDto(g.Key.CircleId, g.Key.CircleName, g.Take(20).Select(r => new FriendTodayDto(r.Name, r.Solved)).ToList()))
@@ -178,7 +179,7 @@ public static class CircleEndpoints
     {
         var rows = await db.Database.SqlQueryRaw<SeasonRow>("""
             WITH solved AS (
-                SELECT user_id, puzzle_date FROM puzzle_attempts WHERE status = 'solved' AND puzzle_date >= @s AND puzzle_date < @e
+                SELECT user_id, puzzle_date FROM puzzle_attempts WHERE status = 'solved' AND puzzle_date >= @s AND puzzle_date < @e AND game = ANY(@games)
                 UNION ALL
                 SELECT user_id, puzzle_date FROM daily_attempts WHERE status = 'won' AND puzzle_date >= @s AND puzzle_date < @e
             )
@@ -193,7 +194,7 @@ public static class CircleEndpoints
             WHERE mine.user_id = @u
             GROUP BY c.id, c.name, u."Id", u."DisplayName"
             ORDER BY c.name, "Solved" DESC, "Name"
-            """, new NpgsqlParameter("u", me), new NpgsqlParameter("s", start), new NpgsqlParameter("e", end)).ToListAsync(ct);
+            """, new NpgsqlParameter("u", me), new NpgsqlParameter("s", start), new NpgsqlParameter("e", end), new NpgsqlParameter("games", PuzzleRules.Games)).ToListAsync(ct);
         var circles = rows
             .GroupBy(r => (r.CircleId, r.CircleName))
             .Select(g => new CircleSeasonDto(g.Key.CircleId, g.Key.CircleName, g.Where(r => r.Solved > 0).Take(3).Select(r => new SeasonEntryDto(r.Name, r.Solved, r.IsMe)).ToList()))

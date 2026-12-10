@@ -1,5 +1,12 @@
 <a class="back" routerLink="/practice" aria-label="Back to practice">‹ Practice</a>
 <h1>{{ info()?.name }}</h1>
+@if (game() === 'sudoku') {
+  <a class="card world-entry" routerLink="/games/sudoku/world" [style.--h]="info()?.hue">
+    <span class="art"><app-glyph game="sudoku" /></span>
+    <span class="text"><strong>Sudoku World</strong><span class="muted">Championship variants, timed challenges and World rankings.</span></span>
+    <span class="go" aria-hidden="true">›</span>
+  </a>
+}
 <p class="muted">Choose a kind. Each has its own levels and progress.</p>
 <div class="list">
   @for (v of playable(); track v.id) {

@@ -4,6 +4,7 @@
 // The database stores the puzzle only; the API checks submissions against the rules, so no answer is stored.
 import { dailySeed } from './rng.mjs';
 import { GAMES, dailyPuzzle, solve, weekdayOf } from './games.mjs';
+import { worldPuzzles } from './sudoku-world.mjs';
 
 const arg = (name, fallback) => {
   const i = process.argv.indexOf(`--${name}`);
@@ -19,13 +20,19 @@ const from = arg('from', istToday());
 const days = Number(arg('days', '21'));
 
 const rows = [];
+const dates = [];
 for (let i = 0; i < days; i++) {
   const date = new Date(Date.parse(`${from}T00:00:00Z`) + i * 86_400_000).toISOString().slice(0, 10);
+  dates.push(date);
   for (const game of GAMES) {
     const puzzle = dailyPuzzle(game, dailySeed(secret, game, date), weekdayOf(date));
     if (solve(game, puzzle).count !== 1) throw new Error(`${game} ${date} is not unique`);
     rows.push(`('${game}', '${date}', '${JSON.stringify(puzzle)}')`);
   }
+}
+for (const { game, start, puzzle } of worldPuzzles(secret, dates)) {
+  if (solve('sudoku', puzzle).count !== 1) throw new Error(`${game} ${start} is not unique`);
+  rows.push(`('${game}', '${start}', '${JSON.stringify(puzzle)}')`);
 }
 console.log('INSERT INTO daily_puzzles (game, puzzle_date, puzzle) VALUES');
 console.log(rows.join(',\n'));

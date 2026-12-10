@@ -129,7 +129,12 @@ export class App {
   /** Practice is also where Mind lives. */
   protected readonly onPractice = computed(() => /^\/(practice|mind)(\/|\?|$)/.test(this.url()));
   /** Practice, speed rounds and mind games never need the server, so their screens hold the connection shut. */
-  private readonly practising = computed(() => /^\/(games|speed|mind)\/[^/?]+/.test(this.url()) && !/\/levels(\?|$)/.test(this.url()));
+  private readonly practising = computed(() => {
+    const url = this.url();
+    return /^\/(games|speed|mind)\/[^/?]+/.test(url)
+      && !/\/levels(\?|$)/.test(url)
+      && !/^\/games\/sudoku\/world(?:[/?#]|$)/.test(url);
+  });
   private release?: () => void;
   private readonly holdEffect = effect(() => {
     const on = this.practising();

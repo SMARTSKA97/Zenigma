@@ -1,5 +1,14 @@
 import { GAMES, MIND_LIVE, mapLink, playLink, PRACTICE_TRACKS, practiceEntry, soonKindsOf, trackOf, variantsOf } from './catalog';
 
+const expansion = [
+  'toroidal', 'extra-region', 'anti-diagonal', 'multi-diagonal',
+  'fractal', 'creasing', 'alternating-stripes', 'number-5-still-alive',
+  'anti-outside', 'maximin', 'minimax', 'distances',
+  'unordered-distances', 'next-to-9', 'next-to-x', 'clone',
+  'anti-clone', 'friends', 'enemies', 'divisor-sum-pairs',
+  'transparent-kropki', 'pinocchio', 'queen', 'disguised-queen',
+];
+
 describe('practice tracks', () => {
   it('names a track after its game and variant', () => {
     expect(trackOf('sudoku', 'mini-easy')).toBe('sudoku-mini-easy');
@@ -8,7 +17,11 @@ describe('practice tracks', () => {
   });
 
   it('gives Sudoku its kinds, the logic games one tiered Classic kind, and Word Guess none', () => {
-    expect(variantsOf('sudoku').filter((v) => !v.soon).map((v) => v.id)).toEqual(['classic', 'mini', 'diagonal', 'windoku', 'disjoint', 'knight', 'king', 'nonconsec', 'killer', 'thermo', 'jigsaw', 'arrow', 'sandwich', 'renban', 'kropki', 'little', 'consecutive', 'even-odd']);
+    expect(variantsOf('sudoku').filter((v) => !v.soon).map((v) => v.id)).toEqual([
+      'classic', 'mini', 'diagonal', 'windoku', 'disjoint', 'knight', 'king', 'nonconsec', 'killer', 'thermo', 'jigsaw',
+      'arrow', 'sandwich', 'renban', 'kropki', 'little', 'consecutive', 'even-odd', 'odd-even', 'outside', 'inequality', 'kropki-pairs',
+      ...expansion,
+    ]);
     for (const g of ['queens', 'tango']) expect(variantsOf(g).map((v) => v.id)).toEqual(['classic']);
     expect(variantsOf('patches').map((v) => v.id)).toEqual(['classic', 'numbers', 'shapes']);
     expect(variantsOf('zip').map((v) => v.id)).toEqual(['classic', 'walls', 'holes']);
@@ -26,7 +39,8 @@ describe('practice tracks', () => {
       'sudoku-knight',
       'sudoku-king',
       'sudoku-nonconsec',
-      ...['killer', 'thermo', 'jigsaw', 'arrow', 'sandwich', 'renban', 'kropki', 'little', 'consecutive', 'even-odd'].map((k) => `sudoku-${k}`),
+      ...['killer', 'thermo', 'jigsaw', 'arrow', 'sandwich', 'renban', 'kropki', 'little', 'consecutive', 'even-odd', 'odd-even', 'outside', 'inequality', 'kropki-pairs'].map((k) => `sudoku-${k}`),
+      ...expansion.map((k) => `sudoku-${k}`),
       ...tiers.map((t) => `zip-classic-${t}`),
       'zip-walls',
       'zip-holes',

@@ -48,7 +48,7 @@ public static class StatsEndpoints
             // Only the columns the numbers need: a player's history grows every day and the guess lists are not needed whole.
             var wonWords = await db.DailyAttempts.AsNoTracking().Where(a => a.UserId == userId && a.Game == "word-guess" && a.Status == "won")
                 .Select(a => new WonWord(a.PuzzleDate, a.Guesses.Count)).ToListAsync(ct);
-            var solvedPuzzles = (await db.PuzzleAttempts.AsNoTracking().Where(a => a.UserId == userId && a.Status == "solved")
+            var solvedPuzzles = (await db.PuzzleAttempts.AsNoTracking().Where(a => a.UserId == userId && a.Status == "solved" && PuzzleRules.Games.Contains(a.Game))
                     .Select(a => new SolvedPuzzle(a.Game, a.PuzzleDate, a.ElapsedMs)).ToListAsync(ct))
                 .ToLookup(a => a.Game);
 

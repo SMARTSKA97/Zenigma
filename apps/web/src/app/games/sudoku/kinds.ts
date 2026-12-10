@@ -3,9 +3,11 @@
  * documents the formats; this is the player's side: who sees whom, what each cell may hold, and the checks.
  */
 
-export type KindRule = 'even-odd' | 'consecutive' | 'thermo' | 'killer' | 'jigsaw' | 'arrow' | 'sandwich' | 'renban' | 'kropki' | 'little';
-export const KIND_RULES: KindRule[] = ['even-odd', 'consecutive', 'thermo', 'killer', 'jigsaw', 'arrow', 'sandwich', 'renban', 'kropki', 'little'];
-export const isKindRule = (rule: string | undefined): rule is KindRule => !!rule && (KIND_RULES as string[]).includes(rule);
+import { addBookletChecks, BOOKLET_RULES, hasRegions } from './booklet-rules.mjs';
+
+export const KIND_RULES = ['even-odd', 'consecutive', 'thermo', 'killer', 'jigsaw', 'arrow', 'sandwich', 'renban', 'kropki', 'little', 'outside', 'inequality', 'kropki-pairs', 'odd-even', ...BOOKLET_RULES] as const;
+export type KindRule = (typeof KIND_RULES)[number];
+export const isKindRule = (rule: string | undefined): rule is KindRule => !!rule && (KIND_RULES as readonly string[]).includes(rule);
 
 /** The extra data of a kind (what comes with the givens). */
 export interface KindData {
@@ -21,6 +23,24 @@ export interface KindData {
   arrows?: number[][];
   rows?: number[];
   cols?: number[];
+  /** [smaller cell, larger cell] */
+  inequalities?: [number, number][];
+  /** Digits shown at each edge, in row or column order. */
+  outside?: [top: string[], right: string[], bottom: string[], left: string[]];
+  edgeClues?: number[][][];
+  clones?: [number[], number[]][];
+  marked?: number[];
+  extraRegions?: number[][];
+  divisors?: [number, number, number][];
+  claimed?: [number, number][];
+  hiddenCages?: number[][];
+}
+
+/** The three cells nearest an outside clue, in its row or column. */
+export function outsideCells(side: number, line: number): number[] {
+  return [0, 1, 2].map((offset) =>
+    side === 0 ? offset * 9 + line : side === 1 ? line * 9 + 8 - offset : side === 2 ? (8 - offset) * 9 + line : line * 9 + offset,
+  );
 }
 
 const N = 9;
@@ -87,13 +107,13 @@ export function modelOf(puzzle: KindData): KindModel {
   const cached = models.get(puzzle);
   if (cached) return cached;
   const rule = puzzle.rule;
-  const region = Array.from({ length: 81 }, (_, i) => (rule === 'jigsaw' ? Number(puzzle.regions![i]) : boxIndex(i)));
+  const region = Array.from({ length: 81 }, (_, i) => (hasRegions(rule) ? Number(puzzle.regions![i]) : boxIndex(i)));
   const peerSets = Array.from({ length: 81 }, () => new Set<number>());
   for (let i = 0; i < 81; i++) for (let j = 0; j < 81; j++) if (i !== j && (rowOf(i) === rowOf(j) || colOf(i) === colOf(j) || region[i] === region[j])) peerSets[i].add(j);
   const dom = new Array<number>(81).fill(ALL);
   const checks: ((cells: Cells) => boolean)[][] = Array.from({ length: 81 }, () => []);
 
-  if (rule === 'even-odd') {
+  if (rule === 'even-odd' || rule === 'odd-even') {
     for (let i = 0; i < 81; i++) {
       if (puzzle.parity![i] === 'e') dom[i] = 0x154;
       else if (puzzle.parity![i] === 'o') dom[i] = 0x2aa;
@@ -118,6 +138,27 @@ export function modelOf(puzzle: KindData): KindModel {
           return open === 0 ? s === sum : s + open <= sum && s + 9 * open >= sum;
         });
       }
+    }
+  } else if (rule === 'outside') {
+    puzzle.outside!.forEach((edge, side) => edge.forEach((digits, index) => {
+      const line = outsideCells(side, index);
+      for (const i of line) checks[i].push((cells) => {
+        const missing = [...digits].filter((d) => !line.some((j) => cells[j] === Number(d))).length;
+        return missing <= line.filter((j) => !cells[j]).length;
+      });
+    }));
+  } else if (rule === 'inequality') {
+    for (const [small, large] of puzzle.inequalities!) {
+      dom[small] &= range(1, 8);
+      dom[large] &= range(2, 9);
+      checks[small].push((cells) => !cells[large] || cells[small] < cells[large]);
+      checks[large].push((cells) => !cells[small] || cells[small] < cells[large]);
+    }
+  } else if (rule === 'kropki-pairs') {
+    for (const [a, b, type] of puzzle.dots!) {
+      const valid = (cells: Cells) => !cells[a] || !cells[b] || (type === 1 ? Math.abs(cells[a] - cells[b]) === 1 : cells[a] === 2 * cells[b] || cells[b] === 2 * cells[a]);
+      checks[a].push(valid);
+      checks[b].push(valid);
     }
   } else if (rule === 'kropki') {
     const dot = new Map(puzzle.dots!.map(([a, b, t]) => [`${Math.min(a, b)}:${Math.max(a, b)}`, t] as const));
@@ -224,6 +265,7 @@ export function modelOf(puzzle: KindData): KindModel {
       }
     }
   }
+  addBookletChecks(puzzle, dom, peerSets, checks);
   const model: KindModel = {
     region,
     peers: peerSets.map((s) => [...s]),
